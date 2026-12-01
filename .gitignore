@@ -1,0 +1,17 @@
+node_modules/
+.wrangler/
+.dev.vars*
+!.dev.vars.example
+.env*
+wrangler.deploy.jsonc
+coverage/
+# Never commit photos or real manifests
+*.jpg
+*.jpeg
+*.heic
+*.heif
+*.png
+*.webp
+manifest*.json
+!public/**/*.png
+.amp/

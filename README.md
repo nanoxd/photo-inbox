@@ -1,1 +1,112 @@
 # photo-inbox
+
+A private, web-based photo inbox for downstream AI work. You take or pick photos on a phone (iOS first, Android works too). They upload straight to a private R2 bucket and are grouped into **batches**. To hand a batch to an agent, you create an expiring, revocable, read-only **agent link** that serves a JSON manifest with stable image IDs, the image order, metadata, and download URLs.
+
+The app does no AI interpretation and has no spreadsheet integration. Agents do that with the images.
+
+## How it works
+
+| Piece | Cloudflare product | Notes |
+| --- | --- | --- |
+| Web UI + API | Workers (TypeScript, Hono) + static assets | No build step. The Worker runs before every asset (`run_worker_first`). |
+| Originals and agent JPEGs | R2 (private bucket) | No public access and no r2.dev URL. Browsers upload with presigned PUT URLs. |
+| Batches, images, links | D1 | Schema in `migrations/`. |
+| Owner sign-in | Cloudflare Access | The Worker also checks the Access JWT on every owner request (UI and API). |
+| HEIC/PNG/… → JPEG | Images binding | Rotated upright, scaled to fit 2048 px, and all EXIF/XMP/IPTC removed. |
+
+### Upload flow
+
+1. The browser hashes each file (SHA-256) and calls `POST /api/batches/:id/uploads` with a `clientId` it generates once per file. The Worker records a **pending** image and returns a presigned R2 PUT URL. The URL is valid for 15 minutes, covers one object key, and signs the `Content-Type`.
+2. The browser PUTs the bytes directly to R2 and shows progress.
+3. `POST /api/images/:id/complete` checks that the object exists with the declared size and SHA-256 before the image becomes **uploaded**. A mismatched object is deleted.
+4. The browser retries failures up to 4 times with backoff, and the user can retry after that. Every retry reuses the `clientId`, so it maps to the same image. Picking the same photo twice (same SHA-256) also maps to the existing image. Neither creates a duplicate.
+5. A file shows as done only after step 3 succeeds. If a request fails while the page is in the background (iOS often suspends it), the file is marked **Interrupted** and restarts when the page is visible again. A registered upload that never completed (for example, the tab was closed) appears as an *Incomplete upload* tile with a Discard button. Agents never see pending images.
+
+### Agent links
+
+Creating a link returns `https://<host>/a/<token>/manifest.json` exactly once. Only a SHA-256 of the token is stored. Anyone holding the link can read that one batch until it expires (1 hour to 30 days) or is revoked. Every request re-checks the link in D1, so revoking it or deleting the batch takes effect immediately. Image bytes are streamed through the Worker, so R2 URLs are never handed out.
+
+```jsonc
+{
+  "schema": "photo-inbox.manifest.v1",
+  "batch": { "id": "bat_…", "title": "Garage donations", "notes": "…" },
+  "access": { "readOnly": true, "expiresAt": "…", "originalsIncluded": false },
+  "imageCount": 2,
+  "images": [
+    {
+      "id": "img_…",            // stable for the life of the batch
+      "index": 0,               // upload order
+      "position": 1,
+      "filename": "IMG_0001.HEIC",
+      "uploadedAt": "…",
+      "original": { "contentType": "image/heic", "bytes": 2481234, "sha256": "…", "url": null },
+      "image": {                // agent-friendly JPEG, location metadata removed
+        "contentType": "image/jpeg", "maxEdge": 2048, "locationMetadata": "removed",
+        "status": "ready", "url": "https://<host>/a/<token>/images/img_….jpg"
+      }
+    }
+  ]
+}
+```
+
+Originals keep all camera metadata, including GPS location. They are served only when the link was created with **Include originals**.
+
+### iPhone formats (HEIC)
+
+* By default the iPhone camera saves photos as HEIC. Safari can hand a web page either the HEIC or a JPEG converted by iOS, depending on the iOS version, the picker, and the photo's format settings. The app accepts both, plus PNG, WebP, GIF, and TIFF. When the browser reports an empty MIME type, the file extension decides.
+* The original bytes are stored unchanged. For agents, the Worker converts each image to JPEG with the Cloudflare Images binding, which accepts HEIC input but cannot output it. The binding takes inputs up to 20 MB; larger originals are still stored, but their JPEG status is `failed`.
+* After conversion, the Worker removes every APP1 (EXIF/XMP), APP3–APP15, and comment segment from the JPEG itself, so the result does not depend on Images' default metadata behaviour.
+* **Not yet device-tested:** iPhone and Android uploads, real HEIC conversion through the production Images service, and backgrounding behaviour on real devices. Locally, `wrangler dev` uses a reduced offline Images implementation that has not been checked with HEIC.
+
+## Security model
+
+* **Owner:** a Cloudflare Access application protects the hostname. The Worker independently verifies the `Cf-Access-Jwt-Assertion` (RS256, team issuer, application AUD) for `/` and `/api/*`. It fails closed when Access is not configured. (`ctx.access` is not used because Workers with static assets do not receive it.)
+* **Agents:** `/a/*` is bypassed in Access and authorized only by the link token.
+* **Storage:** the bucket stays private. Presigned PUTs cover one key, expire after 15 minutes, and require the signed Content-Type. The R2 CORS policy only allows `PUT` from the app origin.
+* **Local dev:** `npm run dev` passes `DEV_OWNER_EMAIL`, which is honoured only for requests whose host is `localhost`. Never set it on the deployed Worker.
+* **Git:** photos, `.dev.vars`, real manifests, and account IDs stay out of the repo. The D1 database ID is injected at deploy time from a GitHub environment variable.
+
+## Local development
+
+```sh
+npm ci
+npm run db:migrate:local
+npm run dev            # http://localhost:8787, signed in as DEV_OWNER_EMAIL (default dev@localhost)
+npm run check          # typecheck + tests + bundle dry run
+```
+
+Without R2 S3 credentials in `.dev.vars`, local uploads go through a localhost-only Worker route instead of a presigned URL. See `.dev.vars.example`.
+
+## One-time Cloudflare and GitHub setup
+
+These steps run with your own credentials. Enter secrets only at the CLI prompts or in the dashboards, never in files or chat.
+
+1. **Create resources** (`npx wrangler login` first):
+   ```sh
+   npx wrangler r2 bucket create photo-inbox-photos
+   npx wrangler d1 create photo-inbox        # note the database_id; do not commit it
+   ```
+   Leave the bucket's public access and r2.dev URL disabled.
+2. **Images:** make sure Images transformations are available on the account (Dashboard → Images). The binding is billed per unique transformation.
+3. **R2 API token for presigned uploads:** Dashboard → R2 → Manage API tokens → create a token with **Object Read & Write**, limited to `photo-inbox-photos`.
+4. **Worker runtime secrets** are stored as secrets on the GitHub `production` environment (step 7) and uploaded by the deploy workflow with `wrangler deploy --secrets-file` on every deploy: `ACCESS_TEAM_DOMAIN` (`https://<team>.cloudflareaccess.com`), `ACCESS_AUD` (step 5), `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` (step 3).
+5. **Cloudflare Access** (Zero Trust → Access → Applications):
+   * Create a self-hosted app for `photo-inbox.<subdomain>.workers.dev` with an **Allow** policy for your email. Copy its **AUD tag** into `ACCESS_AUD`.
+   * Create a second self-hosted app for the path `photo-inbox.<subdomain>.workers.dev/a/` with a **Bypass → Everyone** policy, so agent links work without a login. The path-specific app takes precedence.
+   * Do not use the Worker-level "Protect this Worker" toggle: it covers every path, including `/a/`.
+6. **R2 CORS**, so the browser can PUT directly:
+   ```sh
+   cat > /tmp/cors.json <<'EOF'
+   {"rules":[{"allowed":{"origins":["https://photo-inbox.<subdomain>.workers.dev"],"methods":["PUT"],"headers":["Content-Type"]},"exposeHeaders":["ETag"],"maxAgeSeconds":3600}]}
+   EOF
+   npx wrangler r2 bucket cors set photo-inbox-photos --file /tmp/cors.json
+   ```
+7. **GitHub** (repository settings):
+   * Environments → `production`: set **Deployment branches** to `main` only. Add the secrets `CLOUDFLARE_API_TOKEN` (Workers Scripts Write, D1 Write, Workers R2 Storage Read, Account Settings Read; this account only), `CLOUDFLARE_ACCOUNT_ID`, and the five Worker runtime secrets from step 4, plus the variable `D1_DATABASE_ID`.
+   * Branch protection or a ruleset on `main`: require the status check **CI / Typecheck, test, build** (it appears after the first pull request runs).
+   * Leave Cloudflare's Workers Builds Git integration disconnected so only GitHub Actions deploys.
+
+## CI/CD
+
+* `.github/workflows/ci.yml` runs on every pull request: typecheck (including `wrangler types --check`), the Workers Vitest suite against local D1/R2, and a `wrangler deploy --dry-run` bundle. It has no secrets, and checkout does not persist credentials, so pull request code, including from forks, cannot reach Cloudflare credentials.
+* `.github/workflows/deploy.yml` runs on each push to `main` (and on manual dispatch). It reruns the same checks, then, only if they pass, applies D1 migrations and runs `wrangler deploy`, uploading the Worker runtime secrets from the `production` environment. Deploys are serialized.

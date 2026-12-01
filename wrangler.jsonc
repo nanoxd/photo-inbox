@@ -1,0 +1,48 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "photo-inbox",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-30",
+  "observability": { "enabled": true },
+  // Served on workers.dev behind a Cloudflare Access application (see README).
+  // Preview and version URLs are off so no other hostname reaches the Worker.
+  "workers_dev": true,
+  "preview_urls": false,
+  // The Worker runs before static assets so the owner UI is gated by the same
+  // Cloudflare Access check as the API, and agent links never fall through to assets.
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "r2_buckets": [
+    // Private bucket: no public access, no r2.dev URL. Holds originals and derivatives.
+    { "binding": "PHOTOS", "bucket_name": "photo-inbox-photos" }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "photo-inbox",
+      // Placeholder for local development and tests. The deploy workflow
+      // substitutes the real ID from the GitHub `production` environment
+      // variable D1_DATABASE_ID, so account-specific IDs stay out of Git.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "images": { "binding": "IMAGES" },
+  "vars": {
+    "R2_BUCKET_NAME": "photo-inbox-photos"
+  },
+  // Set with `wrangler secret put <NAME>`; never committed. See README.
+  //   ACCESS_TEAM_DOMAIN   https://<team>.cloudflareaccess.com
+  //   ACCESS_AUD           Access application AUD tag
+  //   R2_ACCOUNT_ID        Cloudflare account ID (S3 endpoint for presigned PUTs)
+  //   R2_ACCESS_KEY_ID     R2 API token scoped to Object Read & Write on this bucket
+  //   R2_SECRET_ACCESS_KEY
+  // Local only: `npm run dev` passes DEV_OWNER_EMAIL with --var, which bypasses Access
+  // for requests whose host is localhost. Never set it on the deployed Worker.
+  "secrets": {
+    "required": ["ACCESS_TEAM_DOMAIN", "ACCESS_AUD", "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"]
+  }
+}

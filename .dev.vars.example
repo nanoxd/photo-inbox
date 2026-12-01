@@ -1,0 +1,9 @@
+# Optional. Copy to .dev.vars (gitignored) to test direct-to-R2 uploads locally
+# against a separate dev bucket. Without these, local uploads go through the
+# Worker's localhost-only upload route. Owner identity for local dev comes from
+# `npm run dev` (DEV_OWNER_EMAIL), not from this file.
+# ACCESS_TEAM_DOMAIN=
+# ACCESS_AUD=
+# R2_ACCOUNT_ID=
+# R2_ACCESS_KEY_ID=
+# R2_SECRET_ACCESS_KEY=
