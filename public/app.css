@@ -56,3 +56,4 @@ form input:not([type=checkbox]) { flex: 1 1 180px; }
 .grid .actions button { flex: 1 1 100%; }
 .grid .actions a { font-size: 0.75rem; color: var(--accent); }
 #retention { width: 100%; margin-top: 6px; }
+.grid li.trashed img { opacity: 0.45; filter: grayscale(1); }

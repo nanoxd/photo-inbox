@@ -58,9 +58,15 @@
         <h2>Photos <span id="photo-count"></span></h2>
         <ul id="images" class="grid"></ul>
 
+        <div id="trash-section" hidden>
+          <h2>Trash <span id="trash-count"></span></h2>
+          <p class="meta">Deleted photos stay here, hidden from agents, until every remaining photo is marked processed. Then they are deleted permanently.</p>
+          <ul id="trash" class="grid"></ul>
+        </div>
+
         <div data-owner-only>
         <h2>Shared with</h2>
-        <p class="meta">Batches are private. People you add here sign in with their own account and can rename the batch, edit its notes, add, delete, and mark photos processed, and download originals (which keep GPS location). Only you can delete the batch, share it, or create agent links.</p>
+        <p class="meta">Batches are private. People you add here sign in with their own account and can rename the batch, edit its notes, add, delete, restore, and mark photos processed, and download originals (which keep GPS location). Only you can delete the batch, share it, or create agent links.</p>
         <form id="new-member">
           <input name="email" type="email" placeholder="name@fdp.io" required maxlength="254" autocomplete="off" />
           <button type="submit">Share</button>

@@ -45,7 +45,7 @@ agent.get("/:token/manifest.json", async (c) => {
     .bind(grant.batch_id)
     .first<{ id: string; title: string; notes: string; created_at: string; updated_at: string }>();
   if (!batch) return c.json({ error: "invalid_link" }, 404);
-  const { results } = await c.env.DB.prepare("SELECT * FROM images WHERE batch_id = ? AND status = 'uploaded' ORDER BY position")
+  const { results } = await c.env.DB.prepare("SELECT * FROM images WHERE batch_id = ? AND status = 'uploaded' AND deleted_at IS NULL ORDER BY position")
     .bind(batch.id)
     .all<ImageRow>();
   const base = `${new URL(c.req.url).origin}/a/${c.req.param("token")}`;
@@ -126,5 +126,5 @@ agent.on(["PUT", "DELETE"], "/:token/images/:id/processed", async (c) => {
 agent.all("*", (c) => c.json({ error: "not_found" }, 404, NO_STORE));
 
 function batchImage(env: AppEnv, grant: Grant, imageId: string) {
-  return env.DB.prepare("SELECT * FROM images WHERE id = ? AND batch_id = ? AND status = 'uploaded'").bind(imageId, grant.batch_id).first<ImageRow>();
+  return env.DB.prepare("SELECT * FROM images WHERE id = ? AND batch_id = ? AND status = 'uploaded' AND deleted_at IS NULL").bind(imageId, grant.batch_id).first<ImageRow>();
 }

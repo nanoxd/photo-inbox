@@ -99,7 +99,25 @@ async function loadBatch() {
 }
 
 function renderImages(images) {
-  const uploaded = images.filter((i) => i.status === "uploaded");
+  const uploaded = images.filter((i) => i.status === "uploaded" && !i.trashed);
+  const trashed = images.filter((i) => i.trashed);
+  $("#trash-section").hidden = !trashed.length;
+  $("#trash-count").textContent = `(${trashed.length})`;
+  $("#trash").replaceChildren(
+    ...trashed.map((img) =>
+      el(
+        "li",
+        { className: "trashed" },
+        el("img", { src: `/api/images/${img.id}/preview`, alt: img.filename, loading: "lazy" }),
+        el(
+          "div",
+          { className: "caption" },
+          el("span", { textContent: img.filename, title: `Deleted by ${img.trashed.by} at ${fmtDate(img.trashed.at)}` }),
+          el("button", { type: "button", textContent: "Restore", onclick: () => restoreImage(img) }),
+        ),
+      ),
+    ),
+  );
   const pending = images.filter((i) => i.status === "pending" && !queue.some((q) => q.imageId === i.id));
   $("#photo-count").textContent = `(${uploaded.length})`;
   const items = uploaded.map((img) =>
@@ -199,8 +217,17 @@ async function toggleProcessed(img) {
 }
 
 async function deleteImage(img) {
-  if (!confirm(`Delete ${img.filename}?`)) return;
+  const message =
+    img.status === "pending"
+      ? `Discard the incomplete upload of ${img.filename}?`
+      : `Move ${img.filename} to the trash? You can restore it until every remaining photo is processed.`;
+  if (!confirm(message)) return;
   await api(`/images/${img.id}`, { method: "DELETE" });
+  await loadBatch();
+}
+
+async function restoreImage(img) {
+  await api(`/images/${img.id}/restore`, { method: "POST" });
   await loadBatch();
 }
 

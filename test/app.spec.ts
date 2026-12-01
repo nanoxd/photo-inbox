@@ -344,14 +344,17 @@ describe("per-user isolation and sharing", () => {
     // Bob uploads a new photo through the full register → PUT → verify flow.
     const bobs = await uploadFile(alice.batchId, otherJpeg(), "bob-up-1", "IMG_BOB.JPG", BOB);
     expect(bobs.image.position).toBe(3);
-    // Bob deletes Alice's photo and discards her incomplete upload.
+    // Bob moves Alice's photo to the trash and discards her incomplete upload, which is removed outright.
     expect((await call(`/api/images/${alice.imageId}`, { method: "DELETE" }, BOB)).status).toBe(200);
     expect((await call(`/api/images/${alice.pendingId}`, { method: "DELETE" }, BOB)).status).toBe(200);
-    expect(await env.DB.prepare("SELECT id FROM images WHERE id = ?").bind(alice.imageId).first()).toBeNull();
+    expect(await env.DB.prepare("SELECT id FROM images WHERE id = ?").bind(alice.pendingId).first()).toBeNull();
 
     // Alice and the existing agent link see Bob's changes.
     const aliceView = (await json(await call(`/api/batches/${alice.batchId}`, {}, ALICE))).body;
-    expect(aliceView.images.map((i: any) => i.id)).toEqual([bobs.image.id]);
+    expect(aliceView.images.map((i: any) => [i.id, i.trashed?.by ?? null])).toEqual([
+      [alice.imageId, BOB],
+      [bobs.image.id, null],
+    ]);
     const manifest = (await json(await call(agentPath(alice.grant.manifestUrl)))).body;
     expect(manifest.images.map((i: any) => i.id)).toEqual([bobs.image.id]);
 
@@ -558,6 +561,119 @@ describe("batch retention", () => {
     await setRetention(null);
     await backdate(fresh, 50);
     expect(await deleteExpiredBatches(env)).not.toContain(fresh);
+  });
+});
+
+describe("trash", () => {
+  const ALICE = "alice@fdp.io";
+  const BOB = "bob@fdp.io";
+
+  async function setup() {
+    const batchId = await newBatch("Trash", ALICE);
+    await call(`/api/batches/${batchId}/members`, { method: "POST", body: JSON.stringify({ email: BOB }) }, ALICE);
+    const a = (await uploadFile(batchId, plainJpeg(), "trash-client-a", "A.JPG", ALICE)).image.id as string;
+    const b = (await uploadFile(batchId, otherJpeg(), "trash-client-b", "B.JPG", ALICE)).image.id as string;
+    const c = (await uploadFile(batchId, jpegWithLocation(), "trash-client-c", "C.JPG", ALICE)).image.id as string;
+    const grant = await newGrant(batchId, { allowMarkProcessed: true }, ALICE);
+    return { batchId, a, b, c, grant, base: agentPath(grant.manifestUrl).replace("/manifest.json", "") };
+  }
+  const del = (id: string, user: string) => call(`/api/images/${id}`, { method: "DELETE" }, user);
+  const restore = (id: string, user: string) => call(`/api/images/${id}/restore`, { method: "POST" }, user);
+  const markAs = (id: string, user: string) => call(`/api/images/${id}/processed`, { method: "PUT" }, user);
+  const manifestIds = async (manifestUrl: string) => (await json(await call(agentPath(manifestUrl)))).body.images.map((i: any) => i.id);
+  const row = (id: string) => env.DB.prepare("SELECT deleted_at, original_key, derivative_key FROM images WHERE id = ?").bind(id).first<any>();
+
+  it("hides deleted photos from agents until the owner or a shared person restores them", async () => {
+    const { a, b, c, grant, base } = await setup();
+    expect((await json(await del(c, BOB))).body).toEqual({ trashed: c });
+    expect(await manifestIds(grant.manifestUrl)).toEqual([a, b]);
+    expect((await call(`${base}/images/${c}.jpg`)).status).toBe(404);
+    expect((await call(`${base}/images/${c}/processed`, { method: "PUT" })).status).toBe(404);
+    expect((await markAs(c, ALICE)).status).toBe(409);
+    // People on the batch can still look at it to decide whether to restore it.
+    expect((await call(`/api/images/${c}/preview`, {}, ALICE)).status).toBe(200);
+
+    expect((await restore(c, "carol@fdp.io")).status).toBe(404);
+    expect((await json(await restore(c, ALICE))).body.image.trashed).toBeNull();
+    expect(await manifestIds(grant.manifestUrl)).toEqual([a, b, c]);
+    expect((await restore(c, ALICE)).status).toBe(404);
+
+    await del(c, ALICE);
+    expect((await restore(c, BOB)).status).toBe(200);
+    expect(await manifestIds(grant.manifestUrl)).toEqual([a, b, c]);
+  });
+
+  it("permanently deletes trashed photos and their files once every remaining photo is processed", async () => {
+    const { a, b, c, grant, base } = await setup();
+    // Generate the shared JPEG so both stored files exist.
+    expect((await call(`/api/images/${c}/preview`, {}, ALICE)).status).toBe(200);
+    const trashed = await row(c);
+    expect(await env.PHOTOS.head(trashed.derivative_key)).not.toBeNull();
+    await del(c, BOB);
+
+    await markAs(a, ALICE);
+    expect((await row(c)).deleted_at).not.toBeNull(); // B is not processed yet.
+    expect(await env.PHOTOS.head(trashed.original_key)).not.toBeNull();
+
+    // The agent finishing the last photo completes the batch.
+    expect((await call(`${base}/images/${b}/processed`, { method: "PUT" })).status).toBe(200);
+    expect(await row(c)).toBeNull();
+    expect(await env.PHOTOS.head(trashed.original_key)).toBeNull();
+    expect(await env.PHOTOS.head(trashed.derivative_key)).toBeNull();
+    expect((await restore(c, ALICE)).status).toBe(404);
+    // Live photos are untouched, and unmarking later does not bring anything back.
+    expect(await manifestIds(grant.manifestUrl)).toEqual([a, b]);
+    expect(await env.PHOTOS.head((await row(a)).original_key)).not.toBeNull();
+    await call(`/api/images/${a}/processed`, { method: "DELETE" }, ALICE);
+    expect(await row(c)).toBeNull();
+  });
+
+  it("deleting the last unprocessed photo empties the trash, restoring an unprocessed one keeps it", async () => {
+    const { a, b, c } = await setup();
+    await markAs(a, ALICE);
+    await markAs(b, ALICE);
+    await del(a, ALICE);
+    expect((await row(a)).deleted_at).not.toBeNull(); // C is unprocessed.
+    await del(c, BOB); // Now every remaining photo (B) is processed.
+    expect(await row(a)).toBeNull();
+    expect(await row(c)).toBeNull();
+    expect((await row(b)).deleted_at).toBeNull();
+  });
+
+  it("keeps the trash while an upload is incomplete or no photo remains", async () => {
+    const { batchId, a, b, c } = await setup();
+    await markAs(a, ALICE);
+    await markAs(b, ALICE);
+    const bytes = new TextEncoder().encode("still uploading");
+    const pending = (
+      await json(
+        await call(
+          `/api/batches/${batchId}/uploads`,
+          { method: "POST", body: JSON.stringify({ clientId: "trash-pending-1", filename: "P.JPG", contentType: "image/jpeg", bytes: bytes.length, sha256: await sha256(bytes) }) },
+          BOB,
+        ),
+      )
+    ).body.image.id;
+    await del(c, ALICE);
+    expect((await row(c)).deleted_at).not.toBeNull(); // The pending upload is not processed.
+    await del(pending, BOB); // Discarding it leaves only processed photos.
+    expect(await row(c)).toBeNull();
+
+    // A batch whose only photo is processed and then deleted keeps it in the trash.
+    const lone = await newBatch("Lone", ALICE);
+    const x = (await uploadFile(lone, plainJpeg(), "trash-lone-1", "X.JPG", ALICE)).image.id;
+    await markAs(x, ALICE);
+    await del(x, ALICE);
+    expect((await row(x)).deleted_at).not.toBeNull();
+    expect((await json(await restore(x, ALICE))).status).toBe(200);
+  });
+
+  it("takes a photo out of the trash when it is selected again", async () => {
+    const { batchId, c, grant } = await setup();
+    await del(c, BOB);
+    const again = await uploadFile(batchId, jpegWithLocation(), "trash-again-1", "C copy.JPG", BOB);
+    expect(again).toMatchObject({ duplicate: true, upload: null, image: { id: c, trashed: null } });
+    expect(await manifestIds(grant.manifestUrl)).toContain(c);
   });
 });
 
