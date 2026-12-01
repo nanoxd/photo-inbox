@@ -63,6 +63,7 @@ async function loadBatches() {
           textContent: [
             b.role === "owner" ? null : `shared by ${b.ownerEmail}`,
             b.deletesAt ? `deletes ${fmtDate(b.deletesAt)}` : null,
+            b.clearsAt ? `empty, clears ${fmtDate(b.clearsAt)}` : null,
             `${b.uploadedCount} photos${b.pendingCount ? `, ${b.pendingCount} incomplete` : ""}`,
             fmtDate(b.updatedAt),
           ]
@@ -86,6 +87,10 @@ async function loadBatch() {
   $("#deletes-at").hidden = !batch.deletesAt;
   $("#deletes-at").textContent = batch.deletesAt
     ? `This batch and all its photos will be permanently deleted on ${fmtDate(batch.deletesAt)}${isOwner ? " (your retention setting)." : ` (${batch.ownerEmail}'s retention setting).`}`
+    : "";
+  $("#clears-at").hidden = !batch.clearsAt;
+  $("#clears-at").textContent = batch.clearsAt
+    ? `This batch is empty. It will be deleted on ${fmtDate(batch.clearsAt)} unless a photo is added before then.`
     : "";
   $("#shared-by").hidden = isOwner;
   $("#shared-by").textContent = isOwner ? "" : `Shared with you by ${batch.ownerEmail}`;

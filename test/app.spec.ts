@@ -2,7 +2,7 @@ import { createExecutionContext, createScheduledController, waitOnExecutionConte
 import { env, exports } from "cloudflare:workers";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { deleteExpiredBatches, purgeExpiredTrash } from "../src/api";
+import { clearEmptyBatches, deleteExpiredBatches, purgeExpiredTrash } from "../src/api";
 import { stripJpegMetadata } from "../src/derivative";
 import worker from "../src/index";
 import { containsText, jpegWithLocation, otherJpeg, plainJpeg, sha256 } from "./fixtures";
@@ -712,6 +712,101 @@ describe("trash", () => {
     const again = await uploadFile(batchId, jpegWithLocation(), "trash-again-1", "C copy.JPG", BOB);
     expect(again).toMatchObject({ duplicate: true, upload: null, image: { id: c, trashed: null } });
     expect(await manifestIds(grant.manifestUrl)).toContain(c);
+  });
+});
+
+describe("empty batches", () => {
+  const EVE = "eve@fdp.io";
+  const BOB = "bob@fdp.io";
+  const DAY = 24 * 3600_000;
+  const ago = (days: number) => new Date(Date.now() - days * DAY).toISOString();
+  const view = async (id: string, user = EVE) => (await json(await call(`/api/batches/${id}`, {}, user))).body.batch;
+  const runCron = async () => {
+    const ctx = createExecutionContext();
+    await worker.scheduled(createScheduledController({ cron: "17 * * * *" }), env, ctx);
+    await waitOnExecutionContext(ctx);
+  };
+  const created = (id: string, at: string) => env.DB.prepare("UPDATE batches SET created_at = ? WHERE id = ?").bind(at, id).run();
+  const uploaded = (id: string, at: string) => env.DB.prepare("UPDATE images SET uploaded_at = ? WHERE id = ?").bind(at, id).run();
+  const trash = (id: string) => call(`/api/images/${id}`, { method: "DELETE" }, EVE);
+
+  it("shows when an empty batch is cleared: 14 days after its latest upload, or its creation", async () => {
+    const batchId = await newBatch("Empty", EVE);
+    await call(`/api/batches/${batchId}/members`, { method: "POST", body: JSON.stringify({ email: BOB }) }, EVE);
+    const fresh = await view(batchId);
+    expect(fresh.clearsAt).toBe(new Date(Date.parse(fresh.createdAt) + 14 * DAY).toISOString());
+    expect((await view(batchId, BOB)).clearsAt).toBe(fresh.clearsAt);
+    const list = (await json(await call("/api/batches", {}, EVE))).body.batches;
+    expect(list.find((b: any) => b.id === batchId).clearsAt).toBe(fresh.clearsAt);
+
+    const a = (await uploadFile(batchId, plainJpeg(), "empty-a-1", "A.JPG", EVE)).image.id;
+    const b = (await uploadFile(batchId, otherJpeg(), "empty-b-1", "B.JPG", BOB)).image.id;
+    expect((await view(batchId)).clearsAt).toBeNull();
+    await uploaded(a, ago(3));
+    await uploaded(b, ago(5));
+    await trash(a);
+    expect((await view(batchId)).clearsAt).toBeNull(); // B is still outside the trash.
+    await trash(b);
+    // Counted from the latest upload (A, 3 days ago), not creation or the trashing.
+    const { uploaded_at } = (await env.DB.prepare("SELECT uploaded_at FROM images WHERE id = ?").bind(a).first<{ uploaded_at: string }>())!;
+    expect((await view(batchId)).clearsAt).toBe(new Date(Date.parse(uploaded_at) + 14 * DAY).toISOString());
+    // Photos can still be added to an emptied batch, which keeps it.
+    await uploadFile(batchId, jpegWithLocation(), "empty-c-1", "C.JPG", BOB);
+    expect((await view(batchId)).clearsAt).toBeNull();
+  });
+
+  it("deletes batches that have been empty for 14 days, the way retention does", async () => {
+    // Never had an upload, created 15 days ago.
+    const never = await newBatch("Never used", EVE);
+    await created(never, ago(15));
+    const grant = await newGrant(never, {}, EVE);
+    await call(`/api/batches/${never}/members`, { method: "POST", body: JSON.stringify({ email: BOB }) }, EVE);
+    // Everything trashed, last upload 15 days ago.
+    const trashed = await newBatch("All trashed", EVE);
+    const t = (await uploadFile(trashed, plainJpeg(), "empty-t-1", "T.JPG", EVE)).image.id;
+    await trash(t);
+    await uploaded(t, ago(15));
+    // Created long ago, but the last upload was 13 days ago.
+    const recent = await newBatch("Recent upload", EVE);
+    await created(recent, ago(40));
+    const r = (await uploadFile(recent, otherJpeg(), "empty-r-1", "R.JPG", EVE)).image.id;
+    await trash(r);
+    await uploaded(r, ago(13));
+    // Old, but still has a live photo or an incomplete upload.
+    const live = await newBatch("Live", EVE);
+    await created(live, ago(40));
+    const l = (await uploadFile(live, jpegWithLocation(), "empty-l-1", "L.JPG", EVE)).image.id;
+    await uploaded(l, ago(40));
+    const pending = await newBatch("Pending", EVE);
+    await created(pending, ago(40));
+    const bytes = plainJpeg();
+    await call(
+      `/api/batches/${pending}/uploads`,
+      { method: "POST", body: JSON.stringify({ clientId: "empty-p-1", filename: "P.JPG", contentType: "image/jpeg", bytes: bytes.length, sha256: await sha256(bytes) }) },
+      EVE,
+    );
+    const tKey = `originals/${trashed}/`;
+    expect((await env.PHOTOS.list({ prefix: tKey })).objects).toHaveLength(1);
+
+    // The owner has no retention setting; clearing applies anyway.
+    expect((await json(await call("/api/settings", {}, EVE))).body.retentionDays).toBeNull();
+    await runCron();
+
+    for (const id of [never, trashed]) {
+      expect((await call(`/api/batches/${id}`, {}, EVE)).status).toBe(404);
+      for (const table of ["images", "grants", "batch_members"]) {
+        expect(await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE batch_id = ?`).bind(id).first("n")).toBe(0);
+      }
+    }
+    expect((await call(`/api/batches/${never}`, {}, BOB)).status).toBe(404);
+    expect((await call(agentPath(grant.manifestUrl))).status).toBe(404);
+    expect((await env.PHOTOS.list({ prefix: tKey })).objects).toHaveLength(0);
+    for (const id of [recent, live, pending]) expect((await call(`/api/batches/${id}`, {}, EVE)).status).toBe(200);
+
+    // The boundary is exactly 14 days after the latest upload.
+    const at = (await env.DB.prepare("SELECT uploaded_at FROM images WHERE id = ?").bind(r).first<{ uploaded_at: string }>())!.uploaded_at;
+    expect(await clearEmptyBatches(env, new Date(Date.parse(at) + 14 * DAY - 1).toISOString())).not.toContain(recent);
+    expect(await clearEmptyBatches(env, new Date(Date.parse(at) + 14 * DAY).toISOString())).toContain(recent);
   });
 });
 

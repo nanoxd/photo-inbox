@@ -30,6 +30,8 @@ type BatchRow = {
   updated_at: string;
   /** When the owner's retention setting permanently deletes it, or null for never. */
   deletes_at?: string | null;
+  /** When it is cleared for being empty, or null while it has photos outside the trash. */
+  clears_at?: string | null;
 };
 
 const MAX_RETENTION_DAYS = 3650;
@@ -44,6 +46,19 @@ const plusDays = (iso: string, days: number) => new Date(Date.parse(iso) + days 
  */
 const DELETES_AT = `CASE WHEN s.retention_days IS NULL THEN NULL
   ELSE strftime('%Y-%m-%dT%H:%M:%fZ', b.created_at, '+' || s.retention_days || ' days') END`;
+/** An empty batch is cleared this long after its latest upload, or its creation if it never had one. */
+export const EMPTY_BATCH_DAYS = 14;
+/**
+ * SQL for when an empty batch is cleared, or NULL while it has a photo outside
+ * the trash (an incomplete upload counts). The latest upload is taken from the
+ * remaining rows, trashed ones included. Photos only leave the trash for good
+ * when the batch is processed (so it still has live photos) or 14 days after
+ * they were trashed (so after their upload), so falling back to creation never
+ * clears a batch before 14 days after its latest upload. Expects batches aliased b.
+ */
+const CLEARS_AT = `CASE WHEN EXISTS (SELECT 1 FROM images i WHERE i.batch_id = b.id AND i.deleted_at IS NULL) THEN NULL
+  ELSE strftime('%Y-%m-%dT%H:%M:%fZ',
+    COALESCE((SELECT MAX(i.uploaded_at) FROM images i WHERE i.batch_id = b.id), b.created_at), '+${EMPTY_BATCH_DAYS} days') END`;
 export type ImageRow = {
   id: string;
   batch_id: string;
@@ -87,7 +102,7 @@ const ownerOnly = (c: Ctx) => c.json({ error: "owner_only" }, 403);
 /** The batch and the user's role on it, or null when the user may not see it. */
 async function batchAccess(env: AppEnv, batchId: string, user: string) {
   const row = await env.DB.prepare(
-    `SELECT b.*, CASE WHEN b.owner_email = ?1 THEN 'owner' ELSE m.role END AS role, ${DELETES_AT} AS deletes_at
+    `SELECT b.*, CASE WHEN b.owner_email = ?1 THEN 'owner' ELSE m.role END AS role, ${DELETES_AT} AS deletes_at, ${CLEARS_AT} AS clears_at
      FROM batches b LEFT JOIN batch_members m ON m.batch_id = b.id AND m.email = ?1
      LEFT JOIN user_settings s ON s.email = b.owner_email
      WHERE b.id = ?2 AND (b.owner_email = ?1 OR m.email IS NOT NULL)`,
@@ -182,6 +197,7 @@ const publicBatch = (b: BatchRow, role: Role) => ({
   createdAt: b.created_at,
   updatedAt: b.updated_at,
   deletesAt: b.deletes_at ?? null,
+  clearsAt: b.clears_at ?? null,
 });
 
 /** Permanently deletes a batch with its photos, stored files, shares and agent links. */
@@ -206,6 +222,19 @@ export async function deleteExpiredBatches(env: AppEnv, now = nowIso()) {
     `SELECT b.id FROM batches b JOIN user_settings s ON s.email = b.owner_email
      WHERE s.retention_days IS NOT NULL AND ${DELETES_AT} <= ? LIMIT 100`,
   )
+    .bind(now)
+    .all<{ id: string }>();
+  for (const { id } of results) await deleteBatch(env, id);
+  return results.map((r) => r.id);
+}
+
+/**
+ * Deletes batches that have had no photos outside the trash for
+ * EMPTY_BATCH_DAYS since their latest upload (or creation), the same way
+ * retention does. Runs from the hourly cron trigger.
+ */
+export async function clearEmptyBatches(env: AppEnv, now = nowIso()) {
+  const { results } = await env.DB.prepare(`SELECT b.id FROM batches b WHERE ${CLEARS_AT} <= ? LIMIT 100`)
     .bind(now)
     .all<{ id: string }>();
   for (const { id } of results) await deleteBatch(env, id);
@@ -269,7 +298,7 @@ api.put("/settings", async (c) => {
 
 api.get("/batches", async (c) => {
   const { results } = await c.env.DB.prepare(
-    `SELECT b.*, CASE WHEN b.owner_email = ?1 THEN 'owner' ELSE m.role END AS role, ${DELETES_AT} AS deletes_at,
+    `SELECT b.*, CASE WHEN b.owner_email = ?1 THEN 'owner' ELSE m.role END AS role, ${DELETES_AT} AS deletes_at, ${CLEARS_AT} AS clears_at,
        (SELECT COUNT(*) FROM images i WHERE i.batch_id = b.id AND i.status = 'uploaded' AND i.deleted_at IS NULL) AS uploaded_count,
        (SELECT COUNT(*) FROM images i WHERE i.batch_id = b.id AND i.status = 'pending') AS pending_count
      FROM batches b LEFT JOIN batch_members m ON m.batch_id = b.id AND m.email = ?1
