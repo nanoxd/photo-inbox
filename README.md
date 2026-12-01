@@ -89,14 +89,7 @@ These steps run with your own credentials. Enter secrets only at the CLI prompts
    Leave the bucket's public access and r2.dev URL disabled.
 2. **Images:** make sure Images transformations are available on the account (Dashboard → Images). The binding is billed per unique transformation.
 3. **R2 API token for presigned uploads:** Dashboard → R2 → Manage API tokens → create a token with **Object Read & Write**, limited to `photo-inbox-photos`.
-4. **First deploy and Worker secrets.** Run the GitHub workflow (below), or `npx wrangler deploy` once with the real `database_id` substituted locally (do not commit it). Then add the secrets; each command prompts for its value:
-   ```sh
-   npx wrangler secret put ACCESS_TEAM_DOMAIN    # https://<team>.cloudflareaccess.com
-   npx wrangler secret put ACCESS_AUD            # from step 5
-   npx wrangler secret put R2_ACCOUNT_ID
-   npx wrangler secret put R2_ACCESS_KEY_ID
-   npx wrangler secret put R2_SECRET_ACCESS_KEY
-   ```
+4. **Worker runtime secrets** are stored as secrets on the GitHub `production` environment (step 7) and uploaded by the deploy workflow with `wrangler deploy --secrets-file` on every deploy: `ACCESS_TEAM_DOMAIN` (`https://<team>.cloudflareaccess.com`), `ACCESS_AUD` (step 5), `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` (step 3).
 5. **Cloudflare Access** (Zero Trust → Access → Applications):
    * Create a self-hosted app for `photo-inbox.<subdomain>.workers.dev` with an **Allow** policy for your email. Copy its **AUD tag** into `ACCESS_AUD`.
    * Create a second self-hosted app for the path `photo-inbox.<subdomain>.workers.dev/a/` with a **Bypass → Everyone** policy, so agent links work without a login. The path-specific app takes precedence.
@@ -109,11 +102,11 @@ These steps run with your own credentials. Enter secrets only at the CLI prompts
    npx wrangler r2 bucket cors set photo-inbox-photos --file /tmp/cors.json
    ```
 7. **GitHub** (repository settings):
-   * Environments → `production`: set **Deployment branches** to `main` only. Add the secrets `CLOUDFLARE_API_TOKEN` (permissions: Workers Scripts Edit, D1 Edit; scoped to the account) and `CLOUDFLARE_ACCOUNT_ID`, plus the variable `D1_DATABASE_ID`.
+   * Environments → `production`: set **Deployment branches** to `main` only. Add the secrets `CLOUDFLARE_API_TOKEN` (Workers Scripts Write, D1 Write, Workers R2 Storage Read, Account Settings Read; this account only), `CLOUDFLARE_ACCOUNT_ID`, and the five Worker runtime secrets from step 4, plus the variable `D1_DATABASE_ID`.
    * Branch protection or a ruleset on `main`: require the status check **CI / Typecheck, test, build** (it appears after the first pull request runs).
    * Leave Cloudflare's Workers Builds Git integration disconnected so only GitHub Actions deploys.
 
 ## CI/CD
 
 * `.github/workflows/ci.yml` runs on every pull request: typecheck (including `wrangler types --check`), the Workers Vitest suite against local D1/R2, and a `wrangler deploy --dry-run` bundle. It has no secrets, and checkout does not persist credentials, so pull request code, including from forks, cannot reach Cloudflare credentials.
-* `.github/workflows/deploy.yml` runs on each push to `main` (and on manual dispatch). It reruns the same checks, then, only if they pass, applies D1 migrations and runs `wrangler deploy` with the `production` environment's secrets. Deploys are serialized.
+* `.github/workflows/deploy.yml` runs on each push to `main` (and on manual dispatch). It reruns the same checks, then, only if they pass, applies D1 migrations and runs `wrangler deploy`, uploading the Worker runtime secrets from the `production` environment. Deploys are serialized.
