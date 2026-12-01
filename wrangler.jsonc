@@ -4,6 +4,8 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-30",
   "observability": { "enabled": true },
+  // Hourly: permanently delete batches past their owner's retention period.
+  "triggers": { "crons": ["17 * * * *"] },
   // Served on workers.dev behind a Cloudflare Access application (see README).
   // Preview and version URLs are off so no other hostname reaches the Worker.
   "workers_dev": true,

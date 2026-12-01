@@ -27,6 +27,7 @@ Signing in through Access only proves who you are. The Access policy is the sign
 | Download originals (keep GPS location) | ✓ | ✓ | 404 |
 | Rename the batch, edit its notes | ✓ | ✓ | 404 |
 | Delete the batch | ✓ | 403 | 404 |
+| Set how long their own batches are kept (Settings) | ✓ (applies to batches they own) | — | — |
 | Share with or unshare people, see who it is shared with | ✓ | 403 | 404 |
 | Create or revoke agent links | ✓ | 403 | 404 |
 | Remove themselves from a shared batch | — | ✓ | 404 |
@@ -42,6 +43,12 @@ Each photo has an optional processed mark (`processed: { at, by }` or `null`), s
 
 * People on the batch: the **Mark processed** / **Unmark** button on each photo (`PUT` / `DELETE /api/images/:id/processed`).
 * Agents: through an agent link that allows it. **Let the agent mark photos processed** is ticked by default when creating a link (the API's `allowMarkProcessed` defaults to `true`); untick it, or send `false`, for a read-only link. A link that allows it has `access.canMarkProcessed: true` and a `processedUrl` per image; `PUT` marks, `DELETE` clears. That is the link's only write. Read-only links get `403` for it.
+
+### Automatic deletion (retention)
+
+Each user can set, under **Settings**, how long the batches they own are kept: never (the default), or a number of days after the batch was created (the presets are 7, 30, 90 and 365; the API accepts 1 to 3650 via `PUT /api/settings` with `{"retentionDays": 30}` or `null`). The setting applies to all of that user's batches, existing and new, so shortening it can make older batches due at once; the UI says how many before saving. Batches shared with you follow their owner's setting.
+
+Every batch shows its deletion date (`deletesAt` in the API) to the owner and the people it is shared with. An hourly cron trigger permanently deletes batches past their date, with all their photos, stored files, shares and agent links, so a batch can outlive its date by up to an hour. There is no warning beyond the date shown on the batch.
 
 ### Upload flow
 

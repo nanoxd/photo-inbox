@@ -21,7 +21,25 @@ type Ctx = Context<{ Bindings: AppEnv; Variables: Vars }>;
 export const api = new Hono<{ Bindings: AppEnv; Variables: Vars }>();
 
 type Role = "owner" | "editor";
-type BatchRow = { id: string; owner_email: string; title: string; notes: string; created_at: string; updated_at: string };
+type BatchRow = {
+  id: string;
+  owner_email: string;
+  title: string;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+  /** When the owner's retention setting permanently deletes it, or null for never. */
+  deletes_at?: string | null;
+};
+
+const MAX_RETENTION_DAYS = 3650;
+/**
+ * SQL for a batch's deletion time from its owner's retention setting: creation
+ * time plus retention_days, in the same ISO format as created_at, or NULL.
+ * Expects batches aliased b and user_settings aliased s.
+ */
+const DELETES_AT = `CASE WHEN s.retention_days IS NULL THEN NULL
+  ELSE strftime('%Y-%m-%dT%H:%M:%fZ', b.created_at, '+' || s.retention_days || ' days') END`;
 export type ImageRow = {
   id: string;
   batch_id: string;
@@ -63,8 +81,9 @@ const ownerOnly = (c: Ctx) => c.json({ error: "owner_only" }, 403);
 /** The batch and the user's role on it, or null when the user may not see it. */
 async function batchAccess(env: AppEnv, batchId: string, user: string) {
   const row = await env.DB.prepare(
-    `SELECT b.*, CASE WHEN b.owner_email = ?1 THEN 'owner' ELSE m.role END AS role
+    `SELECT b.*, CASE WHEN b.owner_email = ?1 THEN 'owner' ELSE m.role END AS role, ${DELETES_AT} AS deletes_at
      FROM batches b LEFT JOIN batch_members m ON m.batch_id = b.id AND m.email = ?1
+     LEFT JOIN user_settings s ON s.email = b.owner_email
      WHERE b.id = ?2 AND (b.owner_email = ?1 OR m.email IS NOT NULL)`,
   )
     .bind(user, batchId)
@@ -108,7 +127,36 @@ const publicBatch = (b: BatchRow, role: Role) => ({
   role,
   createdAt: b.created_at,
   updatedAt: b.updated_at,
+  deletesAt: b.deletes_at ?? null,
 });
+
+/** Permanently deletes a batch with its photos, stored files, shares and agent links. */
+export async function deleteBatch(env: AppEnv, id: string) {
+  // Remove the rows first so links and shares stop working immediately, then the objects.
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM grants WHERE batch_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM batch_members WHERE batch_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM images WHERE batch_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM batches WHERE id = ?").bind(id),
+  ]);
+  await deletePrefix(env, `originals/${id}/`);
+  await deletePrefix(env, `derivatives/${id}/`);
+}
+
+/**
+ * Deletes batches whose owner's retention period has passed. Runs from the
+ * hourly cron trigger, so a batch can outlive its deletion time by up to an hour.
+ */
+export async function deleteExpiredBatches(env: AppEnv, now = nowIso()) {
+  const { results } = await env.DB.prepare(
+    `SELECT b.id FROM batches b JOIN user_settings s ON s.email = b.owner_email
+     WHERE s.retention_days IS NOT NULL AND ${DELETES_AT} <= ? LIMIT 100`,
+  )
+    .bind(now)
+    .all<{ id: string }>();
+  for (const { id } of results) await deleteBatch(env, id);
+  return results.map((r) => r.id);
+}
 
 const publicImage = (row: ImageRow) => ({
   id: row.id,
@@ -140,14 +188,37 @@ const publicGrant = (row: GrantRow) => ({
 
 api.get("/me", (c) => c.json({ email: c.get("user") }));
 
+// ---------- Settings (each user's own) ----------
+
+api.get("/settings", async (c) => {
+  const row = await c.env.DB.prepare("SELECT retention_days FROM user_settings WHERE email = ?").bind(c.get("user")).first<{ retention_days: number | null }>();
+  return c.json({ retentionDays: row?.retention_days ?? null });
+});
+
+/** retentionDays: whole days from 1 to 3650, or null for never. Applies to all of the user's batches, existing and new. */
+api.put("/settings", async (c) => {
+  const body = await c.req.json<{ retentionDays?: unknown }>().catch(() => ({}) as { retentionDays?: unknown });
+  const days = body.retentionDays;
+  if (days !== null && !(Number.isInteger(days) && (days as number) >= 1 && (days as number) <= MAX_RETENTION_DAYS)) {
+    return c.json({ error: "invalid_retention", maxDays: MAX_RETENTION_DAYS }, 400);
+  }
+  await c.env.DB.prepare(
+    "INSERT INTO user_settings (email, retention_days, updated_at) VALUES (?1, ?2, ?3) ON CONFLICT (email) DO UPDATE SET retention_days = ?2, updated_at = ?3",
+  )
+    .bind(c.get("user"), days, nowIso())
+    .run();
+  return c.json({ retentionDays: days });
+});
+
 // ---------- Batches ----------
 
 api.get("/batches", async (c) => {
   const { results } = await c.env.DB.prepare(
-    `SELECT b.*, CASE WHEN b.owner_email = ?1 THEN 'owner' ELSE m.role END AS role,
+    `SELECT b.*, CASE WHEN b.owner_email = ?1 THEN 'owner' ELSE m.role END AS role, ${DELETES_AT} AS deletes_at,
        (SELECT COUNT(*) FROM images i WHERE i.batch_id = b.id AND i.status = 'uploaded') AS uploaded_count,
        (SELECT COUNT(*) FROM images i WHERE i.batch_id = b.id AND i.status = 'pending') AS pending_count
      FROM batches b LEFT JOIN batch_members m ON m.batch_id = b.id AND m.email = ?1
+     LEFT JOIN user_settings s ON s.email = b.owner_email
      WHERE b.owner_email = ?1 OR m.email IS NOT NULL
      ORDER BY b.updated_at DESC`,
   )
@@ -176,7 +247,9 @@ api.post("/batches", async (c) => {
   await c.env.DB.prepare("INSERT INTO batches (id, owner_email, title, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
     .bind(batch.id, batch.owner_email, batch.title, batch.notes, batch.created_at, batch.updated_at)
     .run();
-  return c.json({ batch: publicBatch(batch, "owner") }, 201);
+  // Read it back so deletesAt reflects the owner's retention setting.
+  const created = (await batchAccess(c.env, batch.id, batch.owner_email))!;
+  return c.json({ batch: publicBatch(created.batch, "owner") }, 201);
 });
 
 api.get("/batches/:id", async (c) => {
@@ -219,17 +292,8 @@ api.delete("/batches/:id", async (c) => {
   const access = await batchAccess(c.env, c.req.param("id"), c.get("user"));
   if (!access) return notFound(c);
   if (access.role !== "owner") return ownerOnly(c);
-  const id = access.batch.id;
-  // Remove the rows first so links and shares stop working immediately, then the objects.
-  await c.env.DB.batch([
-    c.env.DB.prepare("DELETE FROM grants WHERE batch_id = ?").bind(id),
-    c.env.DB.prepare("DELETE FROM batch_members WHERE batch_id = ?").bind(id),
-    c.env.DB.prepare("DELETE FROM images WHERE batch_id = ?").bind(id),
-    c.env.DB.prepare("DELETE FROM batches WHERE id = ?").bind(id),
-  ]);
-  await deletePrefix(c.env, `originals/${id}/`);
-  await deletePrefix(c.env, `derivatives/${id}/`);
-  return c.json({ deleted: id });
+  await deleteBatch(c.env, access.batch.id);
+  return c.json({ deleted: access.batch.id });
 });
 
 // ---------- Sharing with selected people ----------
