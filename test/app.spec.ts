@@ -495,7 +495,7 @@ describe("batch retention", () => {
   const setRetention = (retentionDays: unknown, user = ALICE) =>
     call("/api/settings", { method: "PUT", body: JSON.stringify({ retentionDays }) }, user);
   const backdate = (batchId: string, days: number) =>
-    env.DB.prepare("UPDATE batches SET created_at = ? WHERE id = ?").bind(new Date(Date.now() - days * DAY).toISOString(), batchId).run();
+    env.DB.prepare("UPDATE batches SET created_at = ?1, updated_at = ?1 WHERE id = ?2").bind(new Date(Date.now() - days * DAY).toISOString(), batchId).run();
   const batchView = async (batchId: string, user: string) => (await json(await call(`/api/batches/${batchId}`, {}, user))).body.batch;
 
   it("defaults to never and rejects invalid periods", async () => {
@@ -509,7 +509,7 @@ describe("batch retention", () => {
     expect((await setRetention(null, "new-user@fdp.io")).status).toBe(200);
   });
 
-  it("shows the owner's deletion date to the owner and shared people, from the batch's creation", async () => {
+  it("shows the owner's deletion date to the owner and shared people, from the batch's creation when nothing happened since", async () => {
     const batchId = await newBatch("Dated", ALICE);
     await call(`/api/batches/${batchId}/members`, { method: "POST", body: JSON.stringify({ email: BOB }) }, ALICE);
     expect((await json(await setRetention(30))).body).toEqual({ retentionDays: 30 });
@@ -561,6 +561,53 @@ describe("batch retention", () => {
     await setRetention(null);
     await backdate(fresh, 50);
     expect(await deleteExpiredBatches(env)).not.toContain(fresh);
+  });
+
+  it("counts from the batch's last activity by the owner, a shared person or an agent, not from viewing", async () => {
+    const DANA = "dana@fdp.io";
+    expect((await setRetention(30, DANA)).status).toBe(200);
+    const batchId = await newBatch("Active", DANA);
+    await call(`/api/batches/${batchId}/members`, { method: "POST", body: JSON.stringify({ email: BOB }) }, DANA);
+    const grant = await newGrant(batchId, { allowMarkProcessed: true }, DANA);
+    const agentBase = agentPath(grant.manifestUrl).replace("/manifest.json", "");
+    const p1 = (await uploadFile(batchId, plainJpeg(), "activity-p1", "P1.JPG", DANA)).image.id;
+    const p2 = (await uploadFile(batchId, otherJpeg(), "activity-p2", "P2.JPG", BOB)).image.id;
+    const deletesAt = async () => Date.parse((await batchView(batchId, BOB)).deletesAt);
+
+    // Idle for 40 days: due 10 days ago. Viewing, sharing and new agent links don't change that.
+    await backdate(batchId, 40);
+    const idle = await deletesAt();
+    expect(idle).toBeLessThan(Date.now() - 9 * DAY);
+    await batchView(batchId, DANA);
+    await call(agentPath(grant.manifestUrl));
+    await call(`${agentBase}/images/${p1}.jpg`);
+    await call(`/api/images/${p1}/preview`, {}, BOB);
+    await call(`/api/batches/${batchId}/members`, { method: "POST", body: JSON.stringify({ email: "carol@fdp.io" }) }, DANA);
+    await newGrant(batchId, {}, DANA);
+    expect(await deletesAt()).toBe(idle);
+    expect((await json(await call("/api/batches", {}, DANA))).body.batches.find((b: any) => b.id === batchId).deletesAt).toBe(new Date(idle).toISOString());
+
+    const activities: [string, () => Promise<unknown>][] = [
+      ["upload by a shared person", () => uploadFile(batchId, jpegWithLocation(), "activity-p3", "P3.JPG", BOB)],
+      ["title edit", () => call(`/api/batches/${batchId}`, { method: "PATCH", body: JSON.stringify({ title: "Renamed" }) }, BOB)],
+      ["notes edit", () => call(`/api/batches/${batchId}`, { method: "PATCH", body: JSON.stringify({ notes: "Shelf 2" }) }, DANA)],
+      ["mark by the owner", () => call(`/api/images/${p1}/processed`, { method: "PUT" }, DANA)],
+      ["unmark by a shared person", () => call(`/api/images/${p1}/processed`, { method: "DELETE" }, BOB)],
+      ["mark by an agent link", () => call(`${agentBase}/images/${p2}/processed`, { method: "PUT" })],
+      ["delete", () => call(`/api/images/${p1}`, { method: "DELETE" }, BOB)],
+      ["restore", () => call(`/api/images/${p1}/restore`, { method: "POST" }, DANA)],
+    ];
+    for (const [name, act] of activities) {
+      await backdate(batchId, 40);
+      const before = Date.now();
+      await act();
+      expect(await deletesAt(), name).toBeGreaterThanOrEqual(before + 30 * DAY);
+      expect(await deleteExpiredBatches(env), name).not.toContain(batchId);
+    }
+
+    await backdate(batchId, 31);
+    expect(await deleteExpiredBatches(env)).toContain(batchId);
+    expect((await call(`/api/batches/${batchId}`, {}, DANA)).status).toBe(404);
   });
 });
 
