@@ -29,6 +29,8 @@ const el = (tag, props = {}, ...children) => {
 // ---------- Routing ----------
 
 let currentBatchId = null;
+let currentRole = null;
+let currentUser = null;
 
 async function route() {
   const match = location.hash.match(/^#\/b\/(bat_[0-9a-f]+)$/);
@@ -50,7 +52,13 @@ async function loadBatches() {
         el("a", { href: `#/b/${b.id}`, textContent: b.title }),
         el("span", {
           className: "meta",
-          textContent: `${b.uploadedCount} photos${b.pendingCount ? `, ${b.pendingCount} incomplete` : ""} · ${fmtDate(b.updatedAt)}`,
+          textContent: [
+            b.role === "owner" ? null : `shared by ${b.ownerEmail}`,
+            `${b.uploadedCount} photos${b.pendingCount ? `, ${b.pendingCount} incomplete` : ""}`,
+            fmtDate(b.updatedAt),
+          ]
+            .filter(Boolean)
+            .join(" · "),
         }),
       ),
     ),
@@ -60,12 +68,23 @@ async function loadBatches() {
 
 async function loadBatch() {
   const id = currentBatchId;
-  const { batch, images, grants } = await api(`/batches/${id}`);
+  const { batch, images, grants, members } = await api(`/batches/${id}`);
   if (id !== currentBatchId) return;
+  currentRole = batch.role;
+  const isOwner = batch.role === "owner";
+  for (const node of document.querySelectorAll("[data-owner-only]")) node.hidden = !isOwner;
+  $("#viewer-actions").hidden = isOwner;
+  $("#shared-by").hidden = isOwner;
+  $("#shared-by").textContent = isOwner ? "" : `Shared with you by ${batch.ownerEmail} (view only)`;
+  $("#batch-title").readOnly = !isOwner;
+  $("#batch-notes").readOnly = !isOwner;
   $("#batch-title").value = batch.title;
   $("#batch-notes").value = batch.notes;
   renderImages(images);
-  renderGrants(grants);
+  if (isOwner) {
+    renderGrants(grants);
+    renderMembers(members);
+  }
 }
 
 function renderImages(images) {
@@ -81,7 +100,7 @@ function renderImages(images) {
         "div",
         { className: "caption" },
         el("span", { textContent: `${img.position}. ${img.filename}`, title: `${img.filename} · ${fmtBytes(img.bytes)}` }),
-        el("button", { type: "button", textContent: "Delete", onclick: () => deleteImage(img) }),
+        currentRole === "owner" ? el("button", { type: "button", textContent: "Delete", onclick: () => deleteImage(img) }) : null,
       ),
     ),
   );
@@ -102,6 +121,26 @@ function renderImages(images) {
     );
   }
   $("#images").replaceChildren(...items);
+}
+
+function renderMembers(members) {
+  $("#members").replaceChildren(
+    ...members.map((m) =>
+      el(
+        "li",
+        {},
+        el("div", {}, el("strong", { textContent: m.email }), el("div", { className: "meta", textContent: `Viewer · added ${fmtDate(m.addedAt)}` })),
+        el("button", { type: "button", className: "danger", textContent: "Remove", onclick: () => removeMember(m.email) }),
+      ),
+    ),
+  );
+  if (!members.length) $("#members").append(el("li", { className: "meta", textContent: "Only you can see this batch." }));
+}
+
+async function removeMember(email) {
+  if (!confirm(`Stop sharing this batch with ${email}?`)) return;
+  await api(`/batches/${currentBatchId}/members/${encodeURIComponent(email)}`, { method: "DELETE" });
+  await loadBatch();
 }
 
 function renderGrants(grants) {
@@ -337,7 +376,7 @@ for (const input of [$("#camera-input"), $("#file-input")]) {
 }
 
 const saveBatch = async () => {
-  if (!currentBatchId) return;
+  if (!currentBatchId || currentRole !== "owner") return;
   await api(`/batches/${currentBatchId}`, {
     method: "PATCH",
     body: JSON.stringify({ title: $("#batch-title").value, notes: $("#batch-notes").value }),
@@ -368,6 +407,20 @@ $("#copy-link").addEventListener("click", async () => {
   setTimeout(() => ($("#copy-link").textContent = "Copy"), 1500);
 });
 
+$("#new-member").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const form = e.target;
+  await api(`/batches/${currentBatchId}/members`, { method: "POST", body: JSON.stringify({ email: form.email.value }) });
+  form.reset();
+  await loadBatch();
+});
+
+$("#leave-batch").addEventListener("click", async () => {
+  if (!confirm("Remove this shared batch from your list? The owner would have to share it again.")) return;
+  await api(`/batches/${currentBatchId}/members/${encodeURIComponent(currentUser)}`, { method: "DELETE" });
+  location.hash = "";
+});
+
 $("#delete-batch").addEventListener("click", async () => {
   if (queue.some((q) => q.batchId === currentBatchId && q.state !== "done" && q.state !== "failed")) {
     alert("Wait for uploads to finish first.");
@@ -393,6 +446,9 @@ function showError(err) {
 }
 
 api("/me")
-  .then(({ email }) => ($("#me").textContent = email))
+  .then(({ email }) => {
+    currentUser = email;
+    $("#me").textContent = email;
+  })
   .catch(showError);
 route().catch(showError);

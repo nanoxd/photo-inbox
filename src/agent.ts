@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { DERIVATIVE_MAX_EDGE, ensureDerivative } from "./derivative";
-import type { ImageRow } from "./owner";
+import type { ImageRow } from "./api";
 import { type AppEnv, nowIso, sha256Hex } from "./util";
 
 type Grant = { id: string; batch_id: string; include_originals: number; expires_at: string; revoked_at: string | null };

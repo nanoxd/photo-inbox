@@ -1,0 +1,419 @@
+import { Hono, type Context } from "hono";
+import { ensureDerivative } from "./derivative";
+import { deletePrefix, objectSha256, originalKey, uploadTarget } from "./storage";
+import { type AppEnv, MAX_UPLOAD_BYTES, isLocalHost, newId, newToken, normalizeContentType, nowIso, sha256Hex } from "./util";
+
+/**
+ * Signed-in user API. Signing in through Cloudflare Access only identifies the
+ * user (`c.get("user")`, a lowercased email). Every batch, image, member and
+ * link operation is authorized here against D1:
+ *
+ * - owner:  the user who created the batch. Full control.
+ * - viewer: a person the owner explicitly shared the batch with. Can list the
+ *           batch and view its location-stripped previews; cannot change
+ *           anything, download originals, see members, or manage agent links.
+ * - anyone else: the batch does not exist for them (404).
+ */
+type Vars = { user: string };
+type Ctx = Context<{ Bindings: AppEnv; Variables: Vars }>;
+export const api = new Hono<{ Bindings: AppEnv; Variables: Vars }>();
+
+type Role = "owner" | "viewer";
+type BatchRow = { id: string; owner_email: string; title: string; notes: string; created_at: string; updated_at: string };
+export type ImageRow = {
+  id: string;
+  batch_id: string;
+  client_id: string;
+  position: number;
+  filename: string;
+  content_type: string;
+  bytes: number;
+  sha256: string;
+  status: "pending" | "uploaded";
+  original_key: string;
+  derivative_key: string | null;
+  derivative_bytes: number | null;
+  derivative_error: string | null;
+  created_at: string;
+  uploaded_at: string | null;
+};
+type GrantRow = {
+  id: string;
+  batch_id: string;
+  label: string;
+  include_originals: number;
+  created_at: string;
+  expires_at: string;
+  revoked_at: string | null;
+  last_used_at: string | null;
+};
+type MemberRow = { email: string; role: "viewer"; added_at: string };
+
+const MAX_GRANT_HOURS = 24 * 30;
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const text = (value: unknown, max: number) => (typeof value === "string" ? value.trim().slice(0, max) : "");
+const notFound = (c: Ctx) => c.json({ error: "not_found" }, 404);
+const ownerOnly = (c: Ctx) => c.json({ error: "owner_only" }, 403);
+
+/** The batch and the user's role on it, or null when the user may not see it. */
+async function batchAccess(env: AppEnv, batchId: string, user: string) {
+  const row = await env.DB.prepare(
+    `SELECT b.*, CASE WHEN b.owner_email = ?1 THEN 'owner' ELSE m.role END AS role
+     FROM batches b LEFT JOIN batch_members m ON m.batch_id = b.id AND m.email = ?1
+     WHERE b.id = ?2 AND (b.owner_email = ?1 OR m.email IS NOT NULL)`,
+  )
+    .bind(user, batchId)
+    .first<BatchRow & { role: Role }>();
+  return row ? { batch: row as BatchRow, role: row.role } : null;
+}
+
+/** The image and the user's role on its batch, or null when the user may not see it. */
+async function imageAccess(env: AppEnv, imageId: string, user: string) {
+  const image = await env.DB.prepare("SELECT * FROM images WHERE id = ?").bind(imageId).first<ImageRow>();
+  if (!image) return null;
+  const access = await batchAccess(env, image.batch_id, user);
+  // Viewers only ever see finished uploads.
+  if (!access || (access.role !== "owner" && image.status !== "uploaded")) return null;
+  return { image, role: access.role };
+}
+
+const touchBatch = (env: AppEnv, id: string) =>
+  env.DB.prepare("UPDATE batches SET updated_at = ? WHERE id = ?").bind(nowIso(), id).run();
+
+const publicBatch = (b: BatchRow, role: Role) => ({
+  id: b.id,
+  title: b.title,
+  notes: b.notes,
+  ownerEmail: b.owner_email,
+  role,
+  createdAt: b.created_at,
+  updatedAt: b.updated_at,
+});
+
+const publicImage = (row: ImageRow) => ({
+  id: row.id,
+  clientId: row.client_id,
+  position: row.position,
+  filename: row.filename,
+  contentType: row.content_type,
+  bytes: row.bytes,
+  sha256: row.sha256,
+  status: row.status,
+  derivative: row.derivative_key ? "ready" : row.derivative_error ? "failed" : "pending",
+  derivativeError: row.derivative_error,
+  createdAt: row.created_at,
+  uploadedAt: row.uploaded_at,
+});
+
+const publicGrant = (row: GrantRow) => ({
+  id: row.id,
+  label: row.label,
+  includeOriginals: row.include_originals === 1,
+  createdAt: row.created_at,
+  expiresAt: row.expires_at,
+  revokedAt: row.revoked_at,
+  lastUsedAt: row.last_used_at,
+  active: !row.revoked_at && row.expires_at > nowIso(),
+});
+
+api.get("/me", (c) => c.json({ email: c.get("user") }));
+
+// ---------- Batches ----------
+
+api.get("/batches", async (c) => {
+  const { results } = await c.env.DB.prepare(
+    `SELECT b.*, CASE WHEN b.owner_email = ?1 THEN 'owner' ELSE m.role END AS role,
+       (SELECT COUNT(*) FROM images i WHERE i.batch_id = b.id AND i.status = 'uploaded') AS uploaded_count,
+       (SELECT COUNT(*) FROM images i WHERE i.batch_id = b.id AND i.status = 'pending') AS pending_count
+     FROM batches b LEFT JOIN batch_members m ON m.batch_id = b.id AND m.email = ?1
+     WHERE b.owner_email = ?1 OR m.email IS NOT NULL
+     ORDER BY b.updated_at DESC`,
+  )
+    .bind(c.get("user"))
+    .all<BatchRow & { role: Role; uploaded_count: number; pending_count: number }>();
+  return c.json({
+    batches: results.map((b) => ({
+      ...publicBatch(b, b.role),
+      uploadedCount: b.uploaded_count,
+      pendingCount: b.role === "owner" ? b.pending_count : 0,
+    })),
+  });
+});
+
+api.post("/batches", async (c) => {
+  const body = await c.req.json<{ title?: string; notes?: string }>().catch(() => ({}) as { title?: string; notes?: string });
+  const now = nowIso();
+  const batch: BatchRow = {
+    id: newId("bat"),
+    owner_email: c.get("user"),
+    title: text(body.title, 200) || `Batch ${now.slice(0, 16).replace("T", " ")}`,
+    notes: text(body.notes, 4000),
+    created_at: now,
+    updated_at: now,
+  };
+  await c.env.DB.prepare("INSERT INTO batches (id, owner_email, title, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind(batch.id, batch.owner_email, batch.title, batch.notes, batch.created_at, batch.updated_at)
+    .run();
+  return c.json({ batch: publicBatch(batch, "owner") }, 201);
+});
+
+api.get("/batches/:id", async (c) => {
+  const access = await batchAccess(c.env, c.req.param("id"), c.get("user"));
+  if (!access) return notFound(c);
+  const { batch, role } = access;
+  const isOwner = role === "owner";
+  const images = await c.env.DB.prepare(
+    `SELECT * FROM images WHERE batch_id = ? ${isOwner ? "" : "AND status = 'uploaded'"} ORDER BY position`,
+  )
+    .bind(batch.id)
+    .all<ImageRow>();
+  const [grants, members] = isOwner
+    ? await Promise.all([
+        c.env.DB.prepare("SELECT * FROM grants WHERE batch_id = ? ORDER BY created_at DESC").bind(batch.id).all<GrantRow>(),
+        c.env.DB.prepare("SELECT email, role, added_at FROM batch_members WHERE batch_id = ? ORDER BY added_at").bind(batch.id).all<MemberRow>(),
+      ])
+    : [null, null];
+  return c.json({
+    batch: publicBatch(batch, role),
+    images: images.results.map(publicImage),
+    // Agent links and the member list are owner-only.
+    grants: grants ? grants.results.map(publicGrant) : null,
+    members: members ? members.results.map((m) => ({ email: m.email, role: m.role, addedAt: m.added_at })) : null,
+  });
+});
+
+api.patch("/batches/:id", async (c) => {
+  const access = await batchAccess(c.env, c.req.param("id"), c.get("user"));
+  if (!access) return notFound(c);
+  if (access.role !== "owner") return ownerOnly(c);
+  const { batch } = access;
+  const body = await c.req.json<{ title?: string; notes?: string }>();
+  const title = body.title === undefined ? batch.title : text(body.title, 200) || batch.title;
+  const notes = body.notes === undefined ? batch.notes : text(body.notes, 4000);
+  await c.env.DB.prepare("UPDATE batches SET title = ?, notes = ?, updated_at = ? WHERE id = ?").bind(title, notes, nowIso(), batch.id).run();
+  return c.json({ batch: { id: batch.id, title, notes } });
+});
+
+api.delete("/batches/:id", async (c) => {
+  const access = await batchAccess(c.env, c.req.param("id"), c.get("user"));
+  if (!access) return notFound(c);
+  if (access.role !== "owner") return ownerOnly(c);
+  const id = access.batch.id;
+  // Remove the rows first so links and shares stop working immediately, then the objects.
+  await c.env.DB.batch([
+    c.env.DB.prepare("DELETE FROM grants WHERE batch_id = ?").bind(id),
+    c.env.DB.prepare("DELETE FROM batch_members WHERE batch_id = ?").bind(id),
+    c.env.DB.prepare("DELETE FROM images WHERE batch_id = ?").bind(id),
+    c.env.DB.prepare("DELETE FROM batches WHERE id = ?").bind(id),
+  ]);
+  await deletePrefix(c.env, `originals/${id}/`);
+  await deletePrefix(c.env, `derivatives/${id}/`);
+  return c.json({ deleted: id });
+});
+
+// ---------- Sharing with selected people ----------
+
+api.post("/batches/:id/members", async (c) => {
+  const access = await batchAccess(c.env, c.req.param("id"), c.get("user"));
+  if (!access) return notFound(c);
+  if (access.role !== "owner") return ownerOnly(c);
+  const body = await c.req.json<{ email?: string }>().catch(() => ({}) as { email?: string });
+  const email = text(body.email, 254).toLowerCase();
+  if (!EMAIL.test(email)) return c.json({ error: "invalid_email" }, 400);
+  if (email === access.batch.owner_email) return c.json({ error: "already_owner" }, 400);
+  const now = nowIso();
+  await c.env.DB.prepare(
+    "INSERT INTO batch_members (batch_id, email, role, added_by, added_at) VALUES (?, ?, 'viewer', ?, ?) ON CONFLICT (batch_id, email) DO NOTHING",
+  )
+    .bind(access.batch.id, email, c.get("user"), now)
+    .run();
+  return c.json({ member: { email, role: "viewer" } }, 201);
+});
+
+/** The owner removes someone, or a viewer leaves. Takes effect on the next request. */
+api.delete("/batches/:id/members/:email", async (c) => {
+  const user = c.get("user");
+  const access = await batchAccess(c.env, c.req.param("id"), user);
+  if (!access) return notFound(c);
+  const email = decodeURIComponent(c.req.param("email")).toLowerCase();
+  if (access.role !== "owner" && email !== user) return ownerOnly(c);
+  const result = await c.env.DB.prepare("DELETE FROM batch_members WHERE batch_id = ? AND email = ?").bind(access.batch.id, email).run();
+  if (!result.meta.changes) return notFound(c);
+  return c.json({ removed: email });
+});
+
+// ---------- Uploads (owner only) ----------
+
+/**
+ * Registers one selected file and returns where to PUT it. Idempotent: the
+ * browser generates `clientId` once per file and reuses it on every retry, and
+ * a file whose SHA-256 is already in the batch maps to the existing image.
+ */
+api.post("/batches/:id/uploads", async (c) => {
+  const access = await batchAccess(c.env, c.req.param("id"), c.get("user"));
+  if (!access) return notFound(c);
+  if (access.role !== "owner") return ownerOnly(c);
+  const batch = access.batch;
+  const body = await c.req.json<{ clientId?: string; filename?: string; contentType?: string; bytes?: number; sha256?: string }>();
+  const clientId = text(body.clientId, 100);
+  const filename = text(body.filename, 255) || "photo";
+  const sha256 = typeof body.sha256 === "string" ? body.sha256.toLowerCase() : "";
+  const bytes = Number(body.bytes);
+  const contentType = normalizeContentType(text(body.contentType, 100), filename);
+  if (!/^[A-Za-z0-9_-]{8,100}$/.test(clientId)) return c.json({ error: "invalid_client_id" }, 400);
+  if (!/^[0-9a-f]{64}$/.test(sha256)) return c.json({ error: "invalid_sha256" }, 400);
+  if (!Number.isInteger(bytes) || bytes <= 0 || bytes > MAX_UPLOAD_BYTES) return c.json({ error: "invalid_size", maxBytes: MAX_UPLOAD_BYTES }, 400);
+  if (!contentType) return c.json({ error: "unsupported_type" }, 415);
+
+  const existing = async () =>
+    c.env.DB.prepare("SELECT * FROM images WHERE batch_id = ? AND (client_id = ? OR sha256 = ?) ORDER BY client_id = ? DESC LIMIT 1")
+      .bind(batch.id, clientId, sha256, clientId)
+      .first<ImageRow>();
+
+  let image = await existing();
+  if (!image) {
+    const id = newId("img");
+    const now = nowIso();
+    try {
+      await c.env.DB.prepare(
+        `INSERT INTO images (id, batch_id, client_id, position, filename, content_type, bytes, sha256, status, original_key, created_at)
+         VALUES (?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM images WHERE batch_id = ?), ?, ?, ?, ?, 'pending', ?, ?)`,
+      )
+        .bind(id, batch.id, clientId, batch.id, filename, contentType, bytes, sha256, originalKey(batch.id, id), now)
+        .run();
+      await touchBatch(c.env, batch.id);
+    } catch (err) {
+      // A concurrent retry of the same file won the insert; use its row.
+      if (!String(err).includes("UNIQUE")) throw err;
+    }
+    image = await existing();
+    if (!image) return c.json({ error: "conflict" }, 409);
+  }
+  // Same bytes selected again under a new clientId: reuse the existing image.
+  const duplicate = image.client_id !== clientId;
+
+  if (image.status === "uploaded") return c.json({ image: publicImage(image), upload: null, duplicate });
+  if (image.bytes !== bytes || image.content_type !== contentType || image.sha256 !== sha256) {
+    return c.json({ error: "client_id_reused_for_different_file" }, 409);
+  }
+  const upload = await uploadTarget(c.env, new URL(c.req.url), image.original_key, image.id, image.content_type);
+  return c.json({ image: publicImage(image), upload, duplicate });
+});
+
+/**
+ * Marks an image uploaded only after its object exists in R2 with the declared
+ * size and SHA-256. Until then it stays pending and invisible to agents and viewers.
+ */
+api.post("/images/:id/complete", async (c) => {
+  const access = await imageAccess(c.env, c.req.param("id"), c.get("user"));
+  if (!access) return notFound(c);
+  if (access.role !== "owner") return ownerOnly(c);
+  const { image } = access;
+  if (image.status === "uploaded") return c.json({ image: publicImage(image) });
+
+  const head = await c.env.PHOTOS.head(image.original_key);
+  if (!head) return c.json({ error: "object_missing" }, 409);
+  if (head.size !== image.bytes || (await objectSha256(c.env, image.original_key)) !== image.sha256) {
+    await c.env.PHOTOS.delete(image.original_key);
+    return c.json({ error: "object_mismatch" }, 422);
+  }
+  await c.env.DB.prepare("UPDATE images SET status = 'uploaded', uploaded_at = ? WHERE id = ? AND status = 'pending'")
+    .bind(nowIso(), image.id)
+    .run();
+  await touchBatch(c.env, image.batch_id);
+  const updated = (await c.env.DB.prepare("SELECT * FROM images WHERE id = ?").bind(image.id).first<ImageRow>())!;
+  c.executionCtx.waitUntil(ensureDerivative(c.env, updated));
+  return c.json({ image: publicImage(updated) });
+});
+
+api.delete("/images/:id", async (c) => {
+  const access = await imageAccess(c.env, c.req.param("id"), c.get("user"));
+  if (!access) return notFound(c);
+  if (access.role !== "owner") return ownerOnly(c);
+  const { image } = access;
+  await c.env.DB.prepare("DELETE FROM images WHERE id = ?").bind(image.id).run();
+  await c.env.PHOTOS.delete([image.original_key, ...(image.derivative_key ? [image.derivative_key] : [])]);
+  await touchBatch(c.env, image.batch_id);
+  return c.json({ deleted: image.id });
+});
+
+/** Location-stripped JPEG. Owners and viewers. */
+api.get("/images/:id/preview", async (c) => {
+  const access = await imageAccess(c.env, c.req.param("id"), c.get("user"));
+  if (!access || access.image.status !== "uploaded") return notFound(c);
+  const result = await ensureDerivative(c.env, access.image);
+  if ("error" in result) return c.json(result, 502);
+  const object = await c.env.PHOTOS.get(result.key);
+  if (!object) return notFound(c);
+  return new Response(object.body, { headers: { "Content-Type": "image/jpeg", "Cache-Control": "private, no-store" } });
+});
+
+/** Original bytes, including GPS location. Owner only. */
+api.get("/images/:id/original", async (c) => {
+  const access = await imageAccess(c.env, c.req.param("id"), c.get("user"));
+  if (!access || access.image.status !== "uploaded") return notFound(c);
+  if (access.role !== "owner") return ownerOnly(c);
+  const { image } = access;
+  const object = await c.env.PHOTOS.get(image.original_key);
+  if (!object) return notFound(c);
+  return new Response(object.body, {
+    headers: {
+      "Content-Type": image.content_type,
+      "Content-Disposition": `attachment; filename="${image.filename.replace(/[^\w.-]/g, "_")}"`,
+      "Cache-Control": "private, no-store",
+    },
+  });
+});
+
+/** Local development without R2 S3 credentials: the browser PUTs through the Worker. */
+api.put("/dev-upload/:id", async (c) => {
+  if (!c.env.DEV_OWNER_EMAIL || !isLocalHost(new URL(c.req.url)) || c.env.R2_ACCESS_KEY_ID) return notFound(c);
+  const access = await imageAccess(c.env, c.req.param("id"), c.get("user"));
+  if (!access || access.role !== "owner" || access.image.status !== "pending") return notFound(c);
+  const { image } = access;
+  if (c.req.header("content-type") !== image.content_type) return c.json({ error: "content_type_mismatch" }, 403);
+  await c.env.PHOTOS.put(image.original_key, await c.req.arrayBuffer(), { httpMetadata: { contentType: image.content_type } });
+  return c.body(null, 200);
+});
+
+// ---------- Agent links (owner only) ----------
+
+api.post("/batches/:id/grants", async (c) => {
+  const access = await batchAccess(c.env, c.req.param("id"), c.get("user"));
+  if (!access) return notFound(c);
+  if (access.role !== "owner") return ownerOnly(c);
+  const body = await c.req.json<{ label?: string; expiresInHours?: number; includeOriginals?: boolean }>();
+  const hours = Number(body.expiresInHours ?? 72);
+  if (!Number.isFinite(hours) || hours <= 0 || hours > MAX_GRANT_HOURS) return c.json({ error: "invalid_expiry", maxHours: MAX_GRANT_HOURS }, 400);
+  const token = newToken();
+  const grant: GrantRow = {
+    id: newId("grt"),
+    batch_id: access.batch.id,
+    label: text(body.label, 200),
+    include_originals: body.includeOriginals === true ? 1 : 0,
+    created_at: nowIso(),
+    expires_at: new Date(Date.now() + hours * 3600_000).toISOString(),
+    revoked_at: null,
+    last_used_at: null,
+  };
+  await c.env.DB.prepare(
+    "INSERT INTO grants (id, batch_id, token_hash, label, include_originals, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+  )
+    .bind(grant.id, grant.batch_id, await sha256Hex(token), grant.label, grant.include_originals, c.get("user"), grant.created_at, grant.expires_at)
+    .run();
+  const origin = new URL(c.req.url).origin;
+  // The token is returned exactly once; only its hash is stored.
+  return c.json({ grant: publicGrant(grant), token, manifestUrl: `${origin}/a/${token}/manifest.json` }, 201);
+});
+
+api.delete("/grants/:id", async (c) => {
+  // Only the owner of the grant's batch can revoke it; anyone else sees 404.
+  const result = await c.env.DB.prepare(
+    `UPDATE grants SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL
+       AND batch_id IN (SELECT id FROM batches WHERE owner_email = ?)`,
+  )
+    .bind(nowIso(), c.req.param("id"), c.get("user"))
+    .run();
+  if (!result.meta.changes) return notFound(c);
+  return c.json({ revoked: c.req.param("id") });
+});

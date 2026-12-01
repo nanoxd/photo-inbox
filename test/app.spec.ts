@@ -1,80 +1,106 @@
 import { env, exports } from "cloudflare:workers";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { stripJpegMetadata } from "../src/derivative";
 import { containsText, jpegWithLocation, plainJpeg, sha256 } from "./fixtures";
 
 const LOCAL = "http://localhost";
 const REMOTE = "https://photos.example.com";
+const ISSUER = "https://test-team.cloudflareaccess.com";
 
-async function call(path: string, init: RequestInit = {}, origin = LOCAL) {
+let teamKey: CryptoKey;
+let teamJwk: object;
+beforeAll(async () => {
+  const pair = await generateKeyPair("RS256");
+  teamKey = pair.privateKey;
+  teamJwk = { ...(await exportJWK(pair.publicKey)), kid: "k1", alg: "RS256" };
+});
+beforeEach(() => {
+  const realFetch = globalThis.fetch;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url === `${ISSUER}/cdn-cgi/access/certs`) return Response.json({ keys: [teamJwk] });
+    return realFetch(input, init);
+  });
+});
+afterEach(() => vi.restoreAllMocks());
+
+/** An Access application token as Cloudflare Access would issue it. */
+function accessJwt(claims: Record<string, unknown>, { aud = "test-aud", key = teamKey } = {}) {
+  return new SignJWT(claims)
+    .setProtectedHeader({ alg: "RS256", kid: "k1" })
+    .setIssuer(ISSUER)
+    .setAudience(aud)
+    .setIssuedAt()
+    .setExpirationTime("5m")
+    .sign(key);
+}
+
+/**
+ * Without `user`, calls localhost as the dev user (dev@example.com). With `user`,
+ * calls the real hostname carrying a signed Access token for that email.
+ */
+async function call(path: string, init: RequestInit = {}, user?: string, origin?: string) {
   const headers = new Headers(init.headers);
   if (init.body && typeof init.body === "string") headers.set("Content-Type", "application/json");
-  return exports.default.fetch(new Request(origin + path, { ...init, headers }));
+  if (user) headers.set("cf-access-jwt-assertion", await accessJwt({ email: user }));
+  return exports.default.fetch(new Request((origin ?? (user ? REMOTE : LOCAL)) + path, { ...init, headers }));
 }
 const json = async (res: Response) => ({ status: res.status, body: (await res.json()) as any });
 
-async function newBatch(title = "Shelf") {
-  return (await json(await call("/api/batches", { method: "POST", body: JSON.stringify({ title }) }))).body.batch.id as string;
+async function newBatch(title = "Shelf", user?: string) {
+  return (await json(await call("/api/batches", { method: "POST", body: JSON.stringify({ title }) }, user))).body.batch.id as string;
 }
 
 /** Registers, "uploads" (writes the bytes R2 would receive from the presigned PUT), and completes a file. */
-async function uploadFile(batchId: string, bytes: Uint8Array, clientId = crypto.randomUUID().replaceAll("-", ""), name = "IMG_0001.JPG") {
+async function uploadFile(
+  batchId: string,
+  bytes: Uint8Array,
+  clientId = crypto.randomUUID().replaceAll("-", ""),
+  name = "IMG_0001.JPG",
+  user?: string,
+) {
   const reg = await json(
-    await call(`/api/batches/${batchId}/uploads`, {
-      method: "POST",
-      body: JSON.stringify({ clientId, filename: name, contentType: "image/jpeg", bytes: bytes.length, sha256: await sha256(bytes) }),
-    }),
+    await call(
+      `/api/batches/${batchId}/uploads`,
+      {
+        method: "POST",
+        body: JSON.stringify({ clientId, filename: name, contentType: "image/jpeg", bytes: bytes.length, sha256: await sha256(bytes) }),
+      },
+      user,
+    ),
   );
   expect(reg.status).toBe(200);
   if (reg.body.upload) {
     const row = await env.DB.prepare("SELECT original_key FROM images WHERE id = ?").bind(reg.body.image.id).first<{ original_key: string }>();
     await env.PHOTOS.put(row!.original_key, bytes);
-    const done = await json(await call(`/api/images/${reg.body.image.id}/complete`, { method: "POST" }));
+    const done = await json(await call(`/api/images/${reg.body.image.id}/complete`, { method: "POST" }, user));
     expect(done.status).toBe(200);
   }
   return reg.body;
 }
 
-async function newGrant(batchId: string, extra: object = {}) {
-  return (await json(await call(`/api/batches/${batchId}/grants`, { method: "POST", body: JSON.stringify(extra) }))).body;
+async function newGrant(batchId: string, extra: object = {}, user?: string) {
+  return (await json(await call(`/api/batches/${batchId}/grants`, { method: "POST", body: JSON.stringify(extra) }, user))).body;
 }
 const agentPath = (manifestUrl: string) => new URL(manifestUrl).pathname;
 
-afterEach(() => vi.restoreAllMocks());
-
 describe("owner authorization", () => {
   it("rejects API and UI requests without an Access token on a real hostname", async () => {
-    expect((await call("/api/batches", {}, REMOTE)).status).toBe(401);
-    expect((await call("/", {}, REMOTE)).status).toBe(401);
-    expect((await call("/app.js", {}, REMOTE)).status).toBe(401);
+    expect((await call("/api/batches", {}, undefined, REMOTE)).status).toBe(401);
+    expect((await call("/", {}, undefined, REMOTE)).status).toBe(401);
+    expect((await call("/app.js", {}, undefined, REMOTE)).status).toBe(401);
   });
 
-  it("rejects a forged Access token and accepts one signed by the team key with the right audience", async () => {
-    const { publicKey, privateKey } = await generateKeyPair("RS256");
-    const jwk = { ...(await exportJWK(publicKey)), kid: "k1", alg: "RS256" };
-    const realFetch = globalThis.fetch;
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = input instanceof Request ? input.url : String(input);
-      if (url === "https://test-team.cloudflareaccess.com/cdn-cgi/access/certs") return Response.json({ keys: [jwk] });
-      return realFetch(input, init);
-    });
-    const sign = (aud: string, key = privateKey) =>
-      new SignJWT({ email: "owner@example.com" })
-        .setProtectedHeader({ alg: "RS256", kid: "k1" })
-        .setIssuer("https://test-team.cloudflareaccess.com")
-        .setAudience(aud)
-        .setIssuedAt()
-        .setExpirationTime("5m")
-        .sign(key);
-
+  it("rejects forged, wrong-audience and email-less tokens and accepts a valid one", async () => {
     const other = await generateKeyPair("RS256");
-    const forged = await call("/api/me", { headers: { "cf-access-jwt-assertion": await sign("test-aud", other.privateKey) } }, REMOTE);
-    expect(forged.status).toBe(401);
-    const wrongAud = await call("/api/me", { headers: { "cf-access-jwt-assertion": await sign("other-app") } }, REMOTE);
-    expect(wrongAud.status).toBe(401);
-    const ok = await json(await call("/api/me", { headers: { "cf-access-jwt-assertion": await sign("test-aud") } }, REMOTE));
-    expect(ok).toEqual({ status: 200, body: { email: "owner@example.com" } });
+    const me = (jwt: string) => call("/api/me", { headers: { "cf-access-jwt-assertion": jwt } }, undefined, REMOTE);
+    expect((await me(await accessJwt({ email: "owner@fdp.io" }, { key: other.privateKey }))).status).toBe(401);
+    expect((await me(await accessJwt({ email: "owner@fdp.io" }, { aud: "other-app" }))).status).toBe(401);
+    // Service tokens have no email and therefore no per-user identity.
+    expect((await me(await accessJwt({ common_name: "svc.access", sub: "" }))).status).toBe(401);
+    const ok = await json(await me(await accessJwt({ email: "Owner@FDP.io" })));
+    expect(ok).toEqual({ status: 200, body: { email: "owner@fdp.io" } });
   });
 
   it("serves the owner UI with security headers once authorized", async () => {
@@ -239,6 +265,124 @@ describe("agent links", () => {
   it("rejects malformed and unknown tokens", async () => {
     expect((await call("/a/nope/manifest.json")).status).toBe(404);
     expect((await call(`/a/pi_${"A".repeat(43)}/manifest.json`)).status).toBe(404);
+  });
+});
+
+describe("per-user isolation and sharing", () => {
+  const ALICE = "alice@fdp.io";
+  const BOB = "bob@fdp.io";
+  const CAROL = "carol@fdp.io";
+
+  /** Alice's batch with one uploaded image, one pending image, and an agent link. */
+  async function aliceBatch() {
+    const batchId = await newBatch("Alice private", ALICE);
+    const img = await uploadFile(batchId, plainJpeg(), "alice-up-1", "IMG_A.JPG", ALICE);
+    const bytes = jpegWithLocation();
+    const pending = await json(
+      await call(
+        `/api/batches/${batchId}/uploads`,
+        {
+          method: "POST",
+          body: JSON.stringify({ clientId: "alice-pend-1", filename: "IMG_P.JPG", contentType: "image/jpeg", bytes: bytes.length, sha256: await sha256(bytes) }),
+        },
+        ALICE,
+      ),
+    );
+    const grant = await newGrant(batchId, {}, ALICE);
+    return { batchId, imageId: img.image.id as string, pendingId: pending.body.image.id as string, grant };
+  }
+
+  /** Every batch and image operation, as `user`, with its response status. */
+  async function statuses(user: string, { batchId, imageId, grant }: Awaited<ReturnType<typeof aliceBatch>>) {
+    const bytes = plainJpeg();
+    const upload = JSON.stringify({ clientId: "intruder-1", filename: "x.jpg", contentType: "image/jpeg", bytes: bytes.length, sha256: await sha256(bytes) });
+    const s = async (path: string, init: RequestInit = {}) => (await call(path, init, user)).status;
+    return {
+      get: await s(`/api/batches/${batchId}`),
+      patch: await s(`/api/batches/${batchId}`, { method: "PATCH", body: JSON.stringify({ title: "pwned" }) }),
+      upload: await s(`/api/batches/${batchId}/uploads`, { method: "POST", body: upload }),
+      complete: await s(`/api/images/${imageId}/complete`, { method: "POST" }),
+      preview: await s(`/api/images/${imageId}/preview`),
+      original: await s(`/api/images/${imageId}/original`),
+      deleteImage: await s(`/api/images/${imageId}`, { method: "DELETE" }),
+      createGrant: await s(`/api/batches/${batchId}/grants`, { method: "POST", body: "{}" }),
+      revokeGrant: await s(`/api/grants/${grant.grant.id}`, { method: "DELETE" }),
+      addMember: await s(`/api/batches/${batchId}/members`, { method: "POST", body: JSON.stringify({ email: CAROL }) }),
+      deleteBatch: await s(`/api/batches/${batchId}`, { method: "DELETE" }),
+    };
+  }
+
+  it("keeps a batch invisible to other signed-in users", async () => {
+    const alice = await aliceBatch();
+    const { body } = await json(await call("/api/batches", {}, BOB));
+    expect(body.batches.map((b: any) => b.id)).not.toContain(alice.batchId);
+    const all = await statuses(BOB, alice);
+    expect(Object.values(all).every((status) => status === 404), JSON.stringify(all)).toBe(true);
+    // Nothing changed for Alice.
+    const mine = (await json(await call(`/api/batches/${alice.batchId}`, {}, ALICE))).body;
+    expect(mine.batch.title).toBe("Alice private");
+    expect(mine.images).toHaveLength(2);
+    expect(mine.members).toEqual([]);
+    expect(mine.grants[0].active).toBe(true);
+  });
+
+  it("lets a selected viewer see uploaded photos but change nothing", async () => {
+    const alice = await aliceBatch();
+    const added = await call(`/api/batches/${alice.batchId}/members`, { method: "POST", body: JSON.stringify({ email: " Bob@FDP.io " }) }, ALICE);
+    expect(added.status).toBe(201);
+
+    const list = (await json(await call("/api/batches", {}, BOB))).body.batches;
+    expect(list.find((b: any) => b.id === alice.batchId)).toMatchObject({ role: "viewer", ownerEmail: ALICE, uploadedCount: 1, pendingCount: 0 });
+    const view = (await json(await call(`/api/batches/${alice.batchId}`, {}, BOB))).body;
+    expect(view.images.map((i: any) => i.id)).toEqual([alice.imageId]);
+    expect(view.grants).toBeNull();
+    expect(view.members).toBeNull();
+    expect((await call(`/api/images/${alice.pendingId}/preview`, {}, BOB)).status).toBe(404);
+
+    expect(await statuses(BOB, alice)).toEqual({
+      get: 200,
+      patch: 403,
+      upload: 403,
+      complete: 403,
+      preview: 200,
+      original: 403,
+      deleteImage: 403,
+      createGrant: 403,
+      revokeGrant: 404,
+      addMember: 403,
+      deleteBatch: 403,
+    });
+    // Carol was never added.
+    expect((await call(`/api/batches/${alice.batchId}`, {}, CAROL)).status).toBe(404);
+    // The agent link still works and the batch is intact.
+    expect((await json(await call(agentPath(alice.grant.manifestUrl)))).body.imageCount).toBe(1);
+  });
+
+  it("removes access immediately when the owner unshares or the viewer leaves", async () => {
+    const alice = await aliceBatch();
+    for (const email of [BOB, CAROL]) {
+      await call(`/api/batches/${alice.batchId}/members`, { method: "POST", body: JSON.stringify({ email }) }, ALICE);
+    }
+    expect((await call(`/api/images/${alice.imageId}/preview`, {}, BOB)).status).toBe(200);
+    // A viewer cannot remove someone else.
+    expect((await call(`/api/batches/${alice.batchId}/members/${encodeURIComponent(CAROL)}`, { method: "DELETE" }, BOB)).status).toBe(403);
+
+    expect((await call(`/api/batches/${alice.batchId}/members/${encodeURIComponent(BOB)}`, { method: "DELETE" }, ALICE)).status).toBe(200);
+    expect((await call(`/api/batches/${alice.batchId}`, {}, BOB)).status).toBe(404);
+    expect((await call(`/api/images/${alice.imageId}/preview`, {}, BOB)).status).toBe(404);
+    expect((await json(await call("/api/batches", {}, BOB))).body.batches.map((b: any) => b.id)).not.toContain(alice.batchId);
+
+    // Carol leaves on her own.
+    expect((await call(`/api/batches/${alice.batchId}/members/${encodeURIComponent(CAROL)}`, { method: "DELETE" }, CAROL)).status).toBe(200);
+    expect((await call(`/api/batches/${alice.batchId}`, {}, CAROL)).status).toBe(404);
+    expect((await json(await call(`/api/batches/${alice.batchId}`, {}, ALICE))).body.members).toEqual([]);
+  });
+
+  it("rejects sharing with the owner or an invalid address", async () => {
+    const { batchId } = await aliceBatch();
+    const add = (email: string) => call(`/api/batches/${batchId}/members`, { method: "POST", body: JSON.stringify({ email }) }, ALICE);
+    expect((await add("ALICE@fdp.io")).status).toBe(400);
+    expect((await add("not-an-email")).status).toBe(400);
   });
 });
 
