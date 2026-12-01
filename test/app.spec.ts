@@ -2,7 +2,7 @@ import { createExecutionContext, createScheduledController, waitOnExecutionConte
 import { env, exports } from "cloudflare:workers";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { deleteExpiredBatches } from "../src/api";
+import { deleteExpiredBatches, purgeExpiredTrash } from "../src/api";
 import { stripJpegMetadata } from "../src/derivative";
 import worker from "../src/index";
 import { containsText, jpegWithLocation, otherJpeg, plainJpeg, sha256 } from "./fixtures";
@@ -666,6 +666,44 @@ describe("trash", () => {
     await del(x, ALICE);
     expect((await row(x)).deleted_at).not.toBeNull();
     expect((await json(await restore(x, ALICE))).status).toBe(200);
+  });
+
+  it("permanently deletes a photo 14 days after it was trashed, even if the batch is not processed", async () => {
+    const DAY = 24 * 3600_000;
+    const { batchId, a, b, c, grant } = await setup();
+    expect((await call(`/api/images/${c}/preview`, {}, ALICE)).status).toBe(200);
+    const files = await row(c);
+    await del(c, BOB);
+    await del(b, ALICE);
+    // Each trashed photo shows its expiry, to the owner and to shared people.
+    const view = (await json(await call(`/api/batches/${batchId}`, {}, BOB))).body.images.find((i: any) => i.id === c);
+    expect(view.trashed.expiresAt).toBe(new Date(Date.parse(view.trashed.at) + 14 * DAY).toISOString());
+
+    const trashedAt = (id: string, msAgo: number) =>
+      env.DB.prepare("UPDATE images SET deleted_at = ? WHERE id = ?").bind(new Date(Date.now() - msAgo).toISOString(), id).run();
+    await trashedAt(c, 14 * DAY + 60_000);
+    await trashedAt(b, 14 * DAY - 3600_000);
+    // A is unprocessed, so the batch is not done; expiry applies anyway, from the hourly job.
+    const ctx = createExecutionContext();
+    await worker.scheduled(createScheduledController({ cron: "17 * * * *" }), env, ctx);
+    await waitOnExecutionContext(ctx);
+    expect(await row(c)).toBeNull();
+    expect(await env.PHOTOS.head(files.original_key)).toBeNull();
+    expect(await env.PHOTOS.head(files.derivative_key)).toBeNull();
+    expect((await restore(c, ALICE)).status).toBe(404);
+    expect((await row(b)).deleted_at).not.toBeNull(); // An hour short of 14 days.
+    expect((await row(a)).deleted_at).toBeNull();
+    expect(await manifestIds(grant.manifestUrl)).toEqual([a]);
+
+    // Exactly 14 days counts; restoring stops the clock.
+    const at = (await row(b)).deleted_at as string;
+    expect(await purgeExpiredTrash(env, new Date(Date.parse(at) + 14 * DAY - 1).toISOString())).not.toContain(b);
+    await restore(b, BOB);
+    expect(await purgeExpiredTrash(env, new Date(Date.parse(at) + 100 * DAY).toISOString())).not.toContain(b);
+    await del(b, BOB);
+    const again = (await row(b)).deleted_at as string;
+    expect(await purgeExpiredTrash(env, new Date(Date.parse(again) + 14 * DAY).toISOString())).toContain(b);
+    expect(await env.PHOTOS.head((await row(a)).original_key)).not.toBeNull();
   });
 
   it("takes a photo out of the trash when it is selected again", async () => {
