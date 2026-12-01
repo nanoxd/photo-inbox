@@ -32,7 +32,7 @@ form input:not([type=checkbox]) { flex: 1 1 180px; }
 .pickers { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 16px 0; }
 .pickers .button { min-height: 56px; font-weight: 600; }
 .summary { font-size: 0.9rem; margin: 8px 0; }
-.summary.warn { color: var(--bad); font-weight: 600; }
+.summary.warn, .meta.warn { color: var(--bad); font-weight: 600; }
 .queue { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
 .queue li { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; align-items: center; font-size: 0.85rem; }
 .queue progress { grid-column: 1 / -1; width: 100%; height: 6px; }
@@ -55,3 +55,4 @@ form input:not([type=checkbox]) { flex: 1 1 180px; }
 .grid .actions { padding-top: 0; flex-wrap: wrap; }
 .grid .actions button { flex: 1 1 100%; }
 .grid .actions a { font-size: 0.75rem; color: var(--accent); }
+#retention { width: 100%; margin-top: 6px; }

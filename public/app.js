@@ -42,8 +42,16 @@ async function route() {
   else await loadBatches();
 }
 
+let ownedBatches = [];
 async function loadBatches() {
-  const { batches } = await api("/batches");
+  const [{ batches }, settings] = await Promise.all([api("/batches"), api("/settings")]);
+  ownedBatches = batches.filter((b) => b.role === "owner");
+  $("#retention").value = settings.retentionDays === null ? "" : String(settings.retentionDays);
+  if ($("#retention").value !== (settings.retentionDays === null ? "" : String(settings.retentionDays))) {
+    // A period set through the API that is not one of the presets.
+    $("#retention").append(el("option", { value: String(settings.retentionDays), textContent: `${settings.retentionDays} days after creation` }));
+    $("#retention").value = String(settings.retentionDays);
+  }
   $("#batch-list").replaceChildren(
     ...batches.map((b) =>
       el(
@@ -54,6 +62,7 @@ async function loadBatches() {
           className: "meta",
           textContent: [
             b.role === "owner" ? null : `shared by ${b.ownerEmail}`,
+            b.deletesAt ? `deletes ${fmtDate(b.deletesAt)}` : null,
             `${b.uploadedCount} photos${b.pendingCount ? `, ${b.pendingCount} incomplete` : ""}`,
             fmtDate(b.updatedAt),
           ]
@@ -74,6 +83,10 @@ async function loadBatch() {
   const isOwner = batch.role === "owner";
   for (const node of document.querySelectorAll("[data-owner-only]")) node.hidden = !isOwner;
   $("#member-actions").hidden = isOwner;
+  $("#deletes-at").hidden = !batch.deletesAt;
+  $("#deletes-at").textContent = batch.deletesAt
+    ? `This batch and all its photos will be permanently deleted on ${fmtDate(batch.deletesAt)}${isOwner ? " (your retention setting)." : ` (${batch.ownerEmail}'s retention setting).`}`
+    : "";
   $("#shared-by").hidden = isOwner;
   $("#shared-by").textContent = isOwner ? "" : `Shared with you by ${batch.ownerEmail}`;
   $("#batch-title").value = batch.title;
@@ -377,6 +390,24 @@ window.addEventListener("beforeunload", (e) => {
 });
 
 // ---------- Wiring ----------
+
+$("#retention").addEventListener("change", async (e) => {
+  const select = e.target;
+  const days = select.value === "" ? null : Number(select.value);
+  if (days !== null) {
+    const cutoff = Date.now() - days * 24 * 3600_000;
+    const due = ownedBatches.filter((b) => Date.parse(b.createdAt) <= cutoff).length;
+    const message = due
+      ? `${due} of your batches ${due === 1 ? "is" : "are"} older than ${days} days and will be permanently deleted within the hour. Continue?`
+      : `Batches you own will be permanently deleted ${days} days after they were created. Continue?`;
+    if (!confirm(message)) {
+      await loadBatches();
+      return;
+    }
+  }
+  await api("/settings", { method: "PUT", body: JSON.stringify({ retentionDays: days }) });
+  await loadBatches();
+});
 
 $("#new-batch").addEventListener("submit", async (e) => {
   e.preventDefault();

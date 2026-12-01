@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { agent } from "./agent";
 import { userEmail } from "./auth";
-import { api } from "./api";
+import { api, deleteExpiredBatches } from "./api";
 import type { AppEnv } from "./util";
 
 const app = new Hono<{ Bindings: AppEnv; Variables: { user: string } }>();
@@ -35,4 +35,14 @@ app.all("*", async (c) => {
   return new Response(res.body, res);
 });
 
-export default app;
+export default {
+  fetch: app.fetch,
+  // Hourly cron trigger (wrangler.jsonc): enforce each owner's retention period.
+  async scheduled(_controller, env, ctx) {
+    ctx.waitUntil(
+      deleteExpiredBatches(env).then((ids) => {
+        if (ids.length) console.log(`retention: deleted ${ids.length} batch(es)`, ids);
+      }),
+    );
+  },
+} satisfies ExportedHandler<AppEnv>;

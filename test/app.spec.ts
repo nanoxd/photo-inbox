@@ -1,7 +1,10 @@
+import { createExecutionContext, createScheduledController, waitOnExecutionContext } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { deleteExpiredBatches } from "../src/api";
 import { stripJpegMetadata } from "../src/derivative";
+import worker from "../src/index";
 import { containsText, jpegWithLocation, otherJpeg, plainJpeg, sha256 } from "./fixtures";
 
 const LOCAL = "http://localhost";
@@ -479,6 +482,82 @@ describe("processed mark", () => {
     await call(`/api/grants/${marker.grant.id}`, { method: "DELETE" }, ALICE);
     expect((await call(url, { method: "PUT" })).status).toBe(410);
     expect(await processedIn(readOnly.manifestUrl)).toEqual({ [a]: null, [b]: null });
+  });
+});
+
+describe("batch retention", () => {
+  const ALICE = "alice@fdp.io";
+  const BOB = "bob@fdp.io";
+  const DAY = 24 * 3600_000;
+  const setRetention = (retentionDays: unknown, user = ALICE) =>
+    call("/api/settings", { method: "PUT", body: JSON.stringify({ retentionDays }) }, user);
+  const backdate = (batchId: string, days: number) =>
+    env.DB.prepare("UPDATE batches SET created_at = ? WHERE id = ?").bind(new Date(Date.now() - days * DAY).toISOString(), batchId).run();
+  const batchView = async (batchId: string, user: string) => (await json(await call(`/api/batches/${batchId}`, {}, user))).body.batch;
+
+  it("defaults to never and rejects invalid periods", async () => {
+    expect((await json(await call("/api/settings", {}, "new-user@fdp.io"))).body).toEqual({ retentionDays: null });
+    const batchId = await newBatch("Keep", "new-user@fdp.io");
+    await backdate(batchId, 5000);
+    expect((await batchView(batchId, "new-user@fdp.io")).deletesAt).toBeNull();
+    expect(await deleteExpiredBatches(env, new Date(Date.now() + 100_000 * DAY).toISOString())).not.toContain(batchId);
+    for (const bad of [0, 3651, 1.5, "30", -1]) expect((await setRetention(bad, "new-user@fdp.io")).status).toBe(400);
+    expect((await setRetention(3650, "new-user@fdp.io")).status).toBe(200);
+    expect((await setRetention(null, "new-user@fdp.io")).status).toBe(200);
+  });
+
+  it("shows the owner's deletion date to the owner and shared people, from the batch's creation", async () => {
+    const batchId = await newBatch("Dated", ALICE);
+    await call(`/api/batches/${batchId}/members`, { method: "POST", body: JSON.stringify({ email: BOB }) }, ALICE);
+    expect((await json(await setRetention(30))).body).toEqual({ retentionDays: 30 });
+    const created = (await batchView(batchId, ALICE)).createdAt;
+    const expected = new Date(Date.parse(created) + 30 * DAY).toISOString();
+    expect((await batchView(batchId, ALICE)).deletesAt).toBe(expected);
+    expect((await batchView(batchId, BOB)).deletesAt).toBe(expected);
+    const listed = (await json(await call("/api/batches", {}, BOB))).body.batches.find((b: any) => b.id === batchId);
+    expect(listed.deletesAt).toBe(expected);
+    // New batches report it immediately; the shared person's own setting does not apply.
+    expect((await json(await call("/api/batches", { method: "POST", body: "{}" }, ALICE))).body.batch.deletesAt).not.toBeNull();
+    await setRetention(1, BOB);
+    expect((await batchView(batchId, BOB)).deletesAt).toBe(expected);
+    await setRetention(null, BOB);
+    await setRetention(null);
+  });
+
+  it("permanently deletes only the owner's batches that passed the period", async () => {
+    await setRetention(7);
+    const old = await newBatch("Old", ALICE);
+    const fresh = await newBatch("Fresh", ALICE);
+    const bobsOld = await newBatch("Bob old", BOB); // Bob keeps the default, never.
+    await call(`/api/batches/${old}/members`, { method: "POST", body: JSON.stringify({ email: BOB }) }, ALICE);
+    await uploadFile(old, plainJpeg(), "retention-old-1", "A.JPG", ALICE);
+    await uploadFile(fresh, otherJpeg(), "retention-fresh-1", "B.JPG", ALICE);
+    await uploadFile(bobsOld, jpegWithLocation(), "retention-bob-1", "C.JPG", BOB);
+    const grant = await newGrant(old, {}, ALICE);
+    await backdate(old, 8);
+    await backdate(fresh, 6);
+    await backdate(bobsOld, 400);
+
+    // Run the real cron handler.
+    const ctx = createExecutionContext();
+    await worker.scheduled(createScheduledController({ cron: "17 * * * *" }), env, ctx);
+    await waitOnExecutionContext(ctx);
+
+    expect((await call(`/api/batches/${old}`, {}, ALICE)).status).toBe(404);
+    expect((await call(`/api/batches/${old}`, {}, BOB)).status).toBe(404);
+    expect((await call(agentPath(grant.manifestUrl))).status).toBe(404);
+    for (const table of ["images", "grants", "batch_members"]) {
+      expect(await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE batch_id = ?`).bind(old).first("n")).toBe(0);
+    }
+    expect((await env.PHOTOS.list({ prefix: `originals/${old}/` })).objects).toHaveLength(0);
+    expect((await call(`/api/batches/${fresh}`, {}, ALICE)).status).toBe(200);
+    expect((await call(`/api/batches/${bobsOld}`, {}, BOB)).status).toBe(200);
+    expect((await env.PHOTOS.list({ prefix: `originals/${fresh}/` })).objects).toHaveLength(1);
+
+    // Turning retention off stops deletion.
+    await setRetention(null);
+    await backdate(fresh, 50);
+    expect(await deleteExpiredBatches(env)).not.toContain(fresh);
   });
 });
 
