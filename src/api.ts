@@ -33,6 +33,10 @@ type BatchRow = {
 };
 
 const MAX_RETENTION_DAYS = 3650;
+/** A trashed photo is permanently deleted this long after it was trashed, even if the batch is not done. */
+export const TRASH_DAYS = 14;
+const DAY_MS = 24 * 3600_000;
+const plusDays = (iso: string, days: number) => new Date(Date.parse(iso) + days * DAY_MS).toISOString();
 /**
  * SQL for a batch's deletion time from its owner's retention setting: creation
  * time plus retention_days, in the same ISO format as created_at, or NULL.
@@ -140,9 +144,30 @@ export async function purgeTrashIfProcessed(env: AppEnv, batchId: string) {
   )
     .bind(batchId)
     .all<{ original_key: string; derivative_key: string | null }>();
-  const keys = results.flatMap((r) => [r.original_key, ...(r.derivative_key ? [r.derivative_key] : [])]);
-  if (keys.length) await env.PHOTOS.delete(keys);
+  await deleteObjects(env, results);
   return results.length;
+}
+
+async function deleteObjects(env: AppEnv, rows: { original_key: string; derivative_key: string | null }[]) {
+  const keys = rows.flatMap((r) => [r.original_key, ...(r.derivative_key ? [r.derivative_key] : [])]);
+  // R2 deletes at most 1000 keys per call.
+  for (let i = 0; i < keys.length; i += 1000) await env.PHOTOS.delete(keys.slice(i, i + 1000));
+}
+
+/**
+ * Permanently deletes photos, rows and stored files, that have been in the
+ * trash for TRASH_DAYS, whether or not their batch is processed. Runs from the
+ * hourly cron trigger, so a photo can outlive its expiry by up to an hour.
+ */
+export async function purgeExpiredTrash(env: AppEnv, now = nowIso()) {
+  const { results } = await env.DB.prepare(
+    `DELETE FROM images WHERE id IN (SELECT id FROM images WHERE deleted_at IS NOT NULL AND deleted_at <= ? LIMIT 400)
+     RETURNING id, original_key, derivative_key`,
+  )
+    .bind(plusDays(now, -TRASH_DAYS))
+    .all<{ id: string; original_key: string; derivative_key: string | null }>();
+  await deleteObjects(env, results);
+  return results.map((r) => r.id);
 }
 
 const touchBatch = (env: AppEnv, id: string) =>
@@ -201,7 +226,7 @@ const publicImage = (row: ImageRow) => ({
   createdAt: row.created_at,
   uploadedAt: row.uploaded_at,
   processed: row.processed_at ? { at: row.processed_at, by: row.processed_by } : null,
-  trashed: row.deleted_at ? { at: row.deleted_at, by: row.deleted_by } : null,
+  trashed: row.deleted_at ? { at: row.deleted_at, by: row.deleted_by, expiresAt: plusDays(row.deleted_at, TRASH_DAYS) } : null,
 });
 
 const publicGrant = (row: GrantRow) => ({
