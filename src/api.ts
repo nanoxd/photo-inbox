@@ -11,8 +11,9 @@ import { type AppEnv, MAX_UPLOAD_BYTES, isLocalHost, newId, newToken, normalizeC
  * - owner:  the user who created the batch. Full control.
  * - editor: a person the owner explicitly shared the batch with. Can list the
  *           batch, view previews, download originals (with GPS), rename it
- *           and edit its notes, and upload, retry and delete photos. Cannot
- *           delete the batch, share it, see members, or manage agent links.
+ *           and edit its notes, upload, retry and delete photos, and set the
+ *           processed mark. Cannot delete the batch, share it, see members,
+ *           or manage agent links.
  * - anyone else: the batch does not exist for them (404).
  */
 type Vars = { user: string };
@@ -37,12 +38,15 @@ export type ImageRow = {
   derivative_error: string | null;
   created_at: string;
   uploaded_at: string | null;
+  processed_at: string | null;
+  processed_by: string | null;
 };
 type GrantRow = {
   id: string;
   batch_id: string;
   label: string;
   include_originals: number;
+  can_mark_processed: number;
   created_at: string;
   expires_at: string;
   revoked_at: string | null;
@@ -77,6 +81,22 @@ async function imageAccess(env: AppEnv, imageId: string, user: string) {
   return { image, role: access.role };
 }
 
+/**
+ * Sets (by = who) or clears (by = null) the processed mark on an uploaded photo
+ * in the batch. Setting is idempotent: a retry keeps the first time and marker.
+ * Returns the updated row, or null when the photo is not in the batch.
+ */
+export async function setProcessed(env: AppEnv, batchId: string, imageId: string, by: string | null) {
+  const update =
+    by === null
+      ? env.DB.prepare("UPDATE images SET processed_at = NULL, processed_by = NULL WHERE id = ? AND batch_id = ? AND status = 'uploaded'").bind(imageId, batchId)
+      : env.DB.prepare(
+          "UPDATE images SET processed_at = COALESCE(processed_at, ?), processed_by = COALESCE(processed_by, ?) WHERE id = ? AND batch_id = ? AND status = 'uploaded'",
+        ).bind(nowIso(), by, imageId, batchId);
+  if (!(await update.run()).meta.changes) return null;
+  return env.DB.prepare("SELECT * FROM images WHERE id = ?").bind(imageId).first<ImageRow>();
+}
+
 const touchBatch = (env: AppEnv, id: string) =>
   env.DB.prepare("UPDATE batches SET updated_at = ? WHERE id = ?").bind(nowIso(), id).run();
 
@@ -103,12 +123,14 @@ const publicImage = (row: ImageRow) => ({
   derivativeError: row.derivative_error,
   createdAt: row.created_at,
   uploadedAt: row.uploaded_at,
+  processed: row.processed_at ? { at: row.processed_at, by: row.processed_by } : null,
 });
 
 const publicGrant = (row: GrantRow) => ({
   id: row.id,
   label: row.label,
   includeOriginals: row.include_originals === 1,
+  canMarkProcessed: row.can_mark_processed === 1,
   createdAt: row.created_at,
   expiresAt: row.expires_at,
   revokedAt: row.revoked_at,
@@ -360,6 +382,15 @@ api.get("/images/:id/original", async (c) => {
   });
 });
 
+/** Processed mark: PUT sets it, DELETE clears it. Owners and editors. */
+api.on(["PUT", "DELETE"], "/images/:id/processed", async (c) => {
+  const access = await imageAccess(c.env, c.req.param("id"), c.get("user"));
+  if (!access) return notFound(c);
+  const updated = await setProcessed(c.env, access.image.batch_id, access.image.id, c.req.method === "PUT" ? c.get("user") : null);
+  if (!updated) return c.json({ error: "not_uploaded" }, 409);
+  return c.json({ image: publicImage(updated) });
+});
+
 /** Local development without R2 S3 credentials: the browser PUTs through the Worker. */
 api.put("/dev-upload/:id", async (c) => {
   if (!c.env.DEV_OWNER_EMAIL || !isLocalHost(new URL(c.req.url)) || c.env.R2_ACCESS_KEY_ID) return notFound(c);
@@ -377,7 +408,7 @@ api.post("/batches/:id/grants", async (c) => {
   const access = await batchAccess(c.env, c.req.param("id"), c.get("user"));
   if (!access) return notFound(c);
   if (access.role !== "owner") return ownerOnly(c);
-  const body = await c.req.json<{ label?: string; expiresInHours?: number; includeOriginals?: boolean }>();
+  const body = await c.req.json<{ label?: string; expiresInHours?: number; includeOriginals?: boolean; allowMarkProcessed?: boolean }>();
   const hours = Number(body.expiresInHours ?? 72);
   if (!Number.isFinite(hours) || hours <= 0 || hours > MAX_GRANT_HOURS) return c.json({ error: "invalid_expiry", maxHours: MAX_GRANT_HOURS }, 400);
   const token = newToken();
@@ -386,15 +417,17 @@ api.post("/batches/:id/grants", async (c) => {
     batch_id: access.batch.id,
     label: text(body.label, 200),
     include_originals: body.includeOriginals === true ? 1 : 0,
+    // On unless the owner opts out: agents working item by item need to record progress.
+    can_mark_processed: body.allowMarkProcessed === false ? 0 : 1,
     created_at: nowIso(),
     expires_at: new Date(Date.now() + hours * 3600_000).toISOString(),
     revoked_at: null,
     last_used_at: null,
   };
   await c.env.DB.prepare(
-    "INSERT INTO grants (id, batch_id, token_hash, label, include_originals, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO grants (id, batch_id, token_hash, label, include_originals, can_mark_processed, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
   )
-    .bind(grant.id, grant.batch_id, await sha256Hex(token), grant.label, grant.include_originals, c.get("user"), grant.created_at, grant.expires_at)
+    .bind(grant.id, grant.batch_id, await sha256Hex(token), grant.label, grant.include_originals, grant.can_mark_processed, c.get("user"), grant.created_at, grant.expires_at)
     .run();
   const origin = new URL(c.req.url).origin;
   // The token is returned exactly once; only its hash is stored.

@@ -23,6 +23,7 @@ Signing in through Access only proves who you are. The Access policy is the sign
 | --- | --- | --- | --- |
 | See the batch in their list, view photos (location-stripped JPEG previews) | ✓ | ✓ | 404 |
 | Upload photos, retry or discard incomplete uploads, delete photos | ✓ | ✓ | 404 |
+| Mark photos processed, or clear the mark | ✓ | ✓ | 404 |
 | Download originals (keep GPS location) | ✓ | ✓ | 404 |
 | Rename the batch, edit its notes | ✓ | ✓ | 404 |
 | Delete the batch | ✓ | 403 | 404 |
@@ -35,6 +36,13 @@ Signing in through Access only proves who you are. The Access policy is the sign
 * Access service tokens carry no email, so they cannot use the app.
 * Agent links are separate, explicit grants on one batch and do not depend on membership (see below).
 
+### Processed mark
+
+Each photo has an optional processed mark (`processed: { at, by }` or `null`), so a person or an agent working through a batch item by item can track where it is. `by` is the person's email, or `agent:<link id>` for an agent link. Setting it again keeps the first time and marker, so retries are safe. The mark is shared state: everyone on the batch, and every agent link allowed to mark, sees and can change the same mark.
+
+* People on the batch: the **Mark processed** / **Unmark** button on each photo (`PUT` / `DELETE /api/images/:id/processed`).
+* Agents: through an agent link that allows it. **Let the agent mark photos processed** is ticked by default when creating a link (the API's `allowMarkProcessed` defaults to `true`); untick it, or send `false`, for a read-only link. A link that allows it has `access.canMarkProcessed: true` and a `processedUrl` per image; `PUT` marks, `DELETE` clears. That is the link's only write. Read-only links get `403` for it.
+
 ### Upload flow
 
 1. The browser hashes each file (SHA-256) and calls `POST /api/batches/:id/uploads` with a `clientId` it generates once per file. The Worker records a **pending** image and returns a presigned R2 PUT URL. The URL is valid for 15 minutes, covers one object key, and signs the `Content-Type`.
@@ -45,13 +53,13 @@ Signing in through Access only proves who you are. The Access policy is the sign
 
 ### Agent links
 
-Creating a link returns `https://<host>/a/<token>/manifest.json` exactly once. Only a SHA-256 of the token is stored. Anyone holding the link can read that one batch until it expires (1 hour to 30 days) or is revoked. Every request re-checks the link in D1, so revoking it or deleting the batch takes effect immediately. Image bytes are streamed through the Worker, so R2 URLs are never handed out.
+Creating a link returns `https://<host>/a/<token>/manifest.json` exactly once. Only a SHA-256 of the token is stored. Anyone holding the link can read that one batch until it expires (1 hour to 30 days) or is revoked. By default a link also lets the holder set and clear the processed mark (and nothing else); untick **Let the agent mark photos processed** when creating it for a fully read-only link. Every request re-checks the link in D1, so revoking it or deleting the batch takes effect immediately. Image bytes are streamed through the Worker, so R2 URLs are never handed out.
 
 ```jsonc
 {
   "schema": "photo-inbox.manifest.v1",
   "batch": { "id": "bat_…", "title": "Garage donations", "notes": "…" },
-  "access": { "readOnly": true, "expiresAt": "…", "originalsIncluded": false },
+  "access": { "readOnly": false, "canMarkProcessed": true, "expiresAt": "…", "originalsIncluded": false },
   "imageCount": 2,
   "images": [
     {
@@ -60,6 +68,8 @@ Creating a link returns `https://<host>/a/<token>/manifest.json` exactly once. O
       "position": 1,
       "filename": "IMG_0001.HEIC",
       "uploadedAt": "…",
+      "processed": null,        // or { "at": "…", "by": "bob@fdp.io" | "agent:grt_…" }
+      "processedUrl": "https://<host>/a/<token>/images/img_…/processed", // null on read-only links
       "original": { "contentType": "image/heic", "bytes": 2481234, "sha256": "…", "url": null },
       "image": {                // agent-friendly JPEG, location metadata removed
         "contentType": "image/jpeg", "maxEdge": 2048, "locationMetadata": "removed",

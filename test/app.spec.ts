@@ -410,6 +410,78 @@ describe("per-user isolation and sharing", () => {
   });
 });
 
+describe("processed mark", () => {
+  const ALICE = "alice@fdp.io";
+  const BOB = "bob@fdp.io";
+
+  async function setup() {
+    const batchId = await newBatch("Mark", ALICE);
+    await call(`/api/batches/${batchId}/members`, { method: "POST", body: JSON.stringify({ email: BOB }) }, ALICE);
+    const a = await uploadFile(batchId, plainJpeg(), "mark-client-a", "A.JPG", ALICE);
+    const b = await uploadFile(batchId, otherJpeg(), "mark-client-b", "B.JPG", ALICE);
+    return { batchId, a: a.image.id as string, b: b.image.id as string };
+  }
+  const mark = (imageId: string, method: "PUT" | "DELETE", user?: string) => call(`/api/images/${imageId}/processed`, { method }, user);
+  const processedIn = async (manifestUrl: string) =>
+    Object.fromEntries((await json(await call(agentPath(manifestUrl)))).body.images.map((i: any) => [i.id, i.processed?.by ?? null]));
+
+  it("is set and cleared by the owner and shared people, but not by outsiders", async () => {
+    const { batchId, a, b } = await setup();
+    const first = await json(await mark(a, "PUT", BOB));
+    expect(first.status).toBe(200);
+    expect(first.body.image.processed.by).toBe(BOB);
+    // A retry, or someone else marking it again, keeps the first mark.
+    const again = await json(await mark(a, "PUT", ALICE));
+    expect(again.body.image.processed).toEqual(first.body.image.processed);
+    expect((await mark(b, "PUT", "carol@fdp.io")).status).toBe(404);
+
+    const grant = await newGrant(batchId, {}, ALICE);
+    expect(await processedIn(grant.manifestUrl)).toEqual({ [a]: BOB, [b]: null });
+    expect((await mark(a, "DELETE", ALICE)).status).toBe(200);
+    expect(await processedIn(grant.manifestUrl)).toEqual({ [a]: null, [b]: null });
+  });
+
+  it("can be set by an agent through a link unless the owner opted out", async () => {
+    const { batchId, a, b } = await setup();
+    const readOnly = await newGrant(batchId, { allowMarkProcessed: false }, ALICE);
+    // Marking is on unless the owner opts out.
+    const marker = await newGrant(batchId, {}, ALICE);
+    expect(marker.grant.canMarkProcessed).toBe(true);
+    expect(readOnly.grant.canMarkProcessed).toBe(false);
+
+    const ro = (await json(await call(agentPath(readOnly.manifestUrl)))).body;
+    expect(ro.access).toMatchObject({ readOnly: true, canMarkProcessed: false });
+    expect(ro.images[0].processedUrl).toBeNull();
+    const roBase = agentPath(readOnly.manifestUrl).replace("/manifest.json", "");
+    expect((await call(`${roBase}/images/${a}/processed`, { method: "PUT" })).status).toBe(403);
+
+    const m = (await json(await call(agentPath(marker.manifestUrl)))).body;
+    expect(m.access).toMatchObject({ readOnly: false, canMarkProcessed: true });
+    const url = new URL(m.images[1].processedUrl).pathname;
+    expect(url).toBe(`${agentPath(marker.manifestUrl).replace("/manifest.json", "")}/images/${b}/processed`);
+    const put = await json(await call(url, { method: "PUT" }));
+    expect(put).toMatchObject({ status: 200, body: { id: b, processed: { by: `agent:${marker.grant.id}` } } });
+    expect(await processedIn(readOnly.manifestUrl)).toEqual({ [a]: null, [b]: `agent:${marker.grant.id}` });
+    // The owner sees who marked it.
+    const view = (await json(await call(`/api/batches/${batchId}`, {}, ALICE))).body;
+    expect(view.images.find((i: any) => i.id === b).processed.by).toBe(`agent:${marker.grant.id}`);
+    expect((await json(await call(url, { method: "DELETE" }))).body.processed).toBeNull();
+
+    // It cannot reach photos in other batches, originals it was not given, or anything else.
+    const other = await newBatch("Other", ALICE);
+    const foreign = await uploadFile(other, jpegWithLocation(), "mark-foreign", "F.JPG", ALICE);
+    const base = agentPath(marker.manifestUrl).replace("/manifest.json", "");
+    expect((await call(`${base}/images/${foreign.image.id}/processed`, { method: "PUT" })).status).toBe(404);
+    expect((await call(`${base}/images/${a}/original`)).status).toBe(403);
+    expect((await call(`${base}/images/${a}`, { method: "DELETE" })).status).toBe(404);
+
+    // Revoking the link stops writes too.
+    await call(`/api/grants/${marker.grant.id}`, { method: "DELETE" }, ALICE);
+    expect((await call(url, { method: "PUT" })).status).toBe(410);
+    expect(await processedIn(readOnly.manifestUrl)).toEqual({ [a]: null, [b]: null });
+  });
+});
+
 describe("stripJpegMetadata", () => {
   it("removes EXIF, XMP and comments but keeps image data", () => {
     const stripped = stripJpegMetadata(jpegWithLocation());

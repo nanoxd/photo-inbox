@@ -1,15 +1,16 @@
 import { Hono } from "hono";
 import { DERIVATIVE_MAX_EDGE, ensureDerivative } from "./derivative";
-import type { ImageRow } from "./api";
+import { type ImageRow, setProcessed } from "./api";
 import { type AppEnv, nowIso, sha256Hex } from "./util";
 
-type Grant = { id: string; batch_id: string; include_originals: number; expires_at: string; revoked_at: string | null };
+type Grant = { id: string; batch_id: string; include_originals: number; can_mark_processed: number; expires_at: string; revoked_at: string | null };
 type Vars = { grant: Grant };
 
 /**
- * Read-only agent API. The bearer token in the path is the only credential:
- * anyone holding the link can read the batch until the grant expires or is
- * revoked. Every request re-checks the grant in D1, so revocation and batch
+ * Agent API. The bearer token in the path is the only credential: anyone
+ * holding the link can read the batch until the grant expires or is revoked.
+ * Links are read-only, except that a link created with "allow marking
+ * processed" can also set and clear the processed mark on the batch's photos. Every request re-checks the grant in D1, so revocation and batch
  * deletion take effect immediately, and image bytes are streamed through the
  * Worker rather than handed out as long-lived R2 URLs.
  */
@@ -25,7 +26,7 @@ const NO_STORE = {
 agent.use("/:token/*", async (c, next) => {
   const token = c.req.param("token");
   const grant = /^pi_[A-Za-z0-9_-]{43}$/.test(token)
-    ? await c.env.DB.prepare("SELECT id, batch_id, include_originals, expires_at, revoked_at FROM grants WHERE token_hash = ?")
+    ? await c.env.DB.prepare("SELECT id, batch_id, include_originals, can_mark_processed, expires_at, revoked_at FROM grants WHERE token_hash = ?")
         .bind(await sha256Hex(token))
         .first<Grant>()
     : null;
@@ -52,7 +53,12 @@ agent.get("/:token/manifest.json", async (c) => {
     schema: "photo-inbox.manifest.v1",
     generatedAt: nowIso(),
     batch: { id: batch.id, title: batch.title, notes: batch.notes, createdAt: batch.created_at, updatedAt: batch.updated_at },
-    access: { readOnly: true, expiresAt: grant.expires_at, originalsIncluded: grant.include_originals === 1 },
+    access: {
+      readOnly: grant.can_mark_processed !== 1,
+      canMarkProcessed: grant.can_mark_processed === 1,
+      expiresAt: grant.expires_at,
+      originalsIncluded: grant.include_originals === 1,
+    },
     imageCount: results.length,
     images: results.map((img, index) => ({
       id: img.id,
@@ -60,6 +66,10 @@ agent.get("/:token/manifest.json", async (c) => {
       position: img.position,
       filename: img.filename,
       uploadedAt: img.uploaded_at,
+      // null until someone (a person or an agent link) marks the photo processed.
+      processed: img.processed_at ? { at: img.processed_at, by: img.processed_by } : null,
+      // PUT to mark processed, DELETE to clear. Present only when this link may do so.
+      processedUrl: grant.can_mark_processed === 1 ? `${base}/images/${img.id}/processed` : null,
       original: {
         contentType: img.content_type,
         bytes: img.bytes,
@@ -80,6 +90,7 @@ agent.get("/:token/manifest.json", async (c) => {
       "Images are listed in upload order (index 0 first). Image ids are stable for the life of the batch.",
       "image.url is a JPEG with EXIF, XMP and IPTC metadata removed, rotated upright and scaled to fit 2048px.",
       "URLs embed this link's token; they stop working when the link expires or is revoked.",
+      "processed is shared state: people on the batch and other agent links can set or clear it. When access.canMarkProcessed is true, PUT processedUrl after finishing a photo (retries are safe) and DELETE it to undo.",
     ],
   });
 });
@@ -102,6 +113,14 @@ agent.get("/:token/images/:id/original", async (c) => {
   const object = await c.env.PHOTOS.get(image.original_key);
   if (!object) return c.json({ error: "not_found" }, 404);
   return new Response(object.body, { headers: { "Content-Type": image.content_type, "Content-Length": String(object.size) } });
+});
+
+agent.on(["PUT", "DELETE"], "/:token/images/:id/processed", async (c) => {
+  const grant = c.get("grant");
+  if (grant.can_mark_processed !== 1) return c.json({ error: "read_only_link" }, 403);
+  const image = await setProcessed(c.env, grant.batch_id, c.req.param("id"), c.req.method === "PUT" ? `agent:${grant.id}` : null);
+  if (!image) return c.json({ error: "not_found" }, 404);
+  return c.json({ id: image.id, processed: image.processed_at ? { at: image.processed_at, by: image.processed_by } : null });
 });
 
 agent.all("*", (c) => c.json({ error: "not_found" }, 404, NO_STORE));
