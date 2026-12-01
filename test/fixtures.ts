@@ -25,6 +25,18 @@ export function jpegWithLocation(): Uint8Array {
   return out;
 }
 
+/** Another valid JPEG with different bytes (a different comment segment). */
+export function otherJpeg(): Uint8Array {
+  const base = plainJpeg();
+  const body = new TextEncoder().encode("another photo");
+  const segment = Uint8Array.from([0xff, 0xfe, 0, body.length + 2, ...body]);
+  const out = new Uint8Array(base.length + segment.length);
+  out.set(base.subarray(0, 2), 0);
+  out.set(segment, 2);
+  out.set(base.subarray(2), 2 + segment.length);
+  return out;
+}
+
 export async function sha256(bytes: Uint8Array): Promise<string> {
   const d = await crypto.subtle.digest("SHA-256", bytes);
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");

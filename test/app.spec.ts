@@ -2,7 +2,7 @@ import { env, exports } from "cloudflare:workers";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { stripJpegMetadata } from "../src/derivative";
-import { containsText, jpegWithLocation, plainJpeg, sha256 } from "./fixtures";
+import { containsText, jpegWithLocation, otherJpeg, plainJpeg, sha256 } from "./fixtures";
 
 const LOCAL = "http://localhost";
 const REMOTE = "https://photos.example.com";
@@ -326,51 +326,71 @@ describe("per-user isolation and sharing", () => {
     expect(mine.grants[0].active).toBe(true);
   });
 
-  it("lets a selected viewer see uploaded photos but change nothing", async () => {
+  it("lets a person the batch is shared with edit the batch and its photos, but not delete or share it", async () => {
     const alice = await aliceBatch();
-    const added = await call(`/api/batches/${alice.batchId}/members`, { method: "POST", body: JSON.stringify({ email: " Bob@FDP.io " }) }, ALICE);
-    expect(added.status).toBe(201);
+    const added = await json(await call(`/api/batches/${alice.batchId}/members`, { method: "POST", body: JSON.stringify({ email: " Bob@FDP.io " }) }, ALICE));
+    expect(added).toEqual({ status: 201, body: { member: { email: BOB, role: "editor" } } });
 
     const list = (await json(await call("/api/batches", {}, BOB))).body.batches;
-    expect(list.find((b: any) => b.id === alice.batchId)).toMatchObject({ role: "viewer", ownerEmail: ALICE, uploadedCount: 1, pendingCount: 0 });
+    expect(list.find((b: any) => b.id === alice.batchId)).toMatchObject({ role: "editor", ownerEmail: ALICE, uploadedCount: 1, pendingCount: 1 });
     const view = (await json(await call(`/api/batches/${alice.batchId}`, {}, BOB))).body;
-    expect(view.images.map((i: any) => i.id)).toEqual([alice.imageId]);
+    expect(view.images.map((i: any) => i.id)).toEqual([alice.imageId, alice.pendingId]);
     expect(view.grants).toBeNull();
     expect(view.members).toBeNull();
-    expect((await call(`/api/images/${alice.pendingId}/preview`, {}, BOB)).status).toBe(404);
 
-    expect(await statuses(BOB, alice)).toEqual({
-      get: 200,
-      patch: 403,
-      upload: 403,
-      complete: 403,
-      preview: 200,
-      original: 403,
-      deleteImage: 403,
-      createGrant: 403,
-      revokeGrant: 404,
-      addMember: 403,
-      deleteBatch: 403,
-    });
+    // Bob uploads a new photo through the full register → PUT → verify flow.
+    const bobs = await uploadFile(alice.batchId, otherJpeg(), "bob-up-1", "IMG_BOB.JPG", BOB);
+    expect(bobs.image.position).toBe(3);
+    // Bob deletes Alice's photo and discards her incomplete upload.
+    expect((await call(`/api/images/${alice.imageId}`, { method: "DELETE" }, BOB)).status).toBe(200);
+    expect((await call(`/api/images/${alice.pendingId}`, { method: "DELETE" }, BOB)).status).toBe(200);
+    expect(await env.DB.prepare("SELECT id FROM images WHERE id = ?").bind(alice.imageId).first()).toBeNull();
+
+    // Alice and the existing agent link see Bob's changes.
+    const aliceView = (await json(await call(`/api/batches/${alice.batchId}`, {}, ALICE))).body;
+    expect(aliceView.images.map((i: any) => i.id)).toEqual([bobs.image.id]);
+    const manifest = (await json(await call(agentPath(alice.grant.manifestUrl)))).body;
+    expect(manifest.images.map((i: any) => i.id)).toEqual([bobs.image.id]);
+
+    // Bob renames the batch and edits its notes; Alice and the agent manifest see it.
+    const patched = await json(
+      await call(`/api/batches/${alice.batchId}`, { method: "PATCH", body: JSON.stringify({ title: "Shelf (Bob)", notes: "Count by shelf" }) }, BOB),
+    );
+    expect(patched).toEqual({ status: 200, body: { batch: { id: alice.batchId, title: "Shelf (Bob)", notes: "Count by shelf" } } });
+    expect((await json(await call(`/api/batches/${alice.batchId}`, {}, ALICE))).body.batch).toMatchObject({ title: "Shelf (Bob)", notes: "Count by shelf" });
+    expect((await json(await call(agentPath(alice.grant.manifestUrl)))).body.batch.title).toBe("Shelf (Bob)");
+
+    // Deleting the batch, originals (even of his own upload), sharing and agent links stay with the owner.
+    const s = async (path: string, init: RequestInit = {}) => (await call(path, init, BOB)).status;
+    expect({
+      original: await s(`/api/images/${bobs.image.id}/original`),
+      createGrant: await s(`/api/batches/${alice.batchId}/grants`, { method: "POST", body: "{}" }),
+      revokeGrant: await s(`/api/grants/${alice.grant.grant.id}`, { method: "DELETE" }),
+      addMember: await s(`/api/batches/${alice.batchId}/members`, { method: "POST", body: JSON.stringify({ email: CAROL }) }),
+      deleteBatch: await s(`/api/batches/${alice.batchId}`, { method: "DELETE" }),
+    }).toEqual({ original: 403, createGrant: 403, revokeGrant: 404, addMember: 403, deleteBatch: 403 });
+    expect((await call(`/api/batches/${alice.batchId}`, {}, ALICE)).status).toBe(200);
+
     // Carol was never added.
     expect((await call(`/api/batches/${alice.batchId}`, {}, CAROL)).status).toBe(404);
-    // The agent link still works and the batch is intact.
-    expect((await json(await call(agentPath(alice.grant.manifestUrl)))).body.imageCount).toBe(1);
   });
 
-  it("removes access immediately when the owner unshares or the viewer leaves", async () => {
+  it("removes access immediately when the owner unshares or a member leaves", async () => {
     const alice = await aliceBatch();
     for (const email of [BOB, CAROL]) {
       await call(`/api/batches/${alice.batchId}/members`, { method: "POST", body: JSON.stringify({ email }) }, ALICE);
     }
     expect((await call(`/api/images/${alice.imageId}/preview`, {}, BOB)).status).toBe(200);
-    // A viewer cannot remove someone else.
+    // A member cannot remove someone else.
     expect((await call(`/api/batches/${alice.batchId}/members/${encodeURIComponent(CAROL)}`, { method: "DELETE" }, BOB)).status).toBe(403);
 
     expect((await call(`/api/batches/${alice.batchId}/members/${encodeURIComponent(BOB)}`, { method: "DELETE" }, ALICE)).status).toBe(200);
     expect((await call(`/api/batches/${alice.batchId}`, {}, BOB)).status).toBe(404);
     expect((await call(`/api/images/${alice.imageId}/preview`, {}, BOB)).status).toBe(404);
     expect((await json(await call("/api/batches", {}, BOB))).body.batches.map((b: any) => b.id)).not.toContain(alice.batchId);
+    // Including every photo operation he could do while it was shared.
+    const after = await statuses(BOB, alice);
+    expect(Object.values(after).every((status) => status === 404), JSON.stringify(after)).toBe(true);
 
     // Carol leaves on her own.
     expect((await call(`/api/batches/${alice.batchId}/members/${encodeURIComponent(CAROL)}`, { method: "DELETE" }, CAROL)).status).toBe(200);
