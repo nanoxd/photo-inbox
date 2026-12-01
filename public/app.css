@@ -50,3 +50,5 @@ form input:not([type=checkbox]) { flex: 1 1 180px; }
 .new-link input { flex: 1 1 240px; font-family: ui-monospace, monospace; font-size: 0.8rem; }
 .danger-zone { margin-top: 40px; }
 @media (max-width: 480px) { .grid { grid-template-columns: repeat(3, 1fr); } }
+.grid .actions { padding-top: 0; }
+.grid .actions a { font-size: 0.75rem; color: var(--accent); }

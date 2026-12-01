@@ -10,9 +10,9 @@ import { type AppEnv, MAX_UPLOAD_BYTES, isLocalHost, newId, newToken, normalizeC
  *
  * - owner:  the user who created the batch. Full control.
  * - editor: a person the owner explicitly shared the batch with. Can list the
- *           batch, view previews, rename it and edit its notes, and
- *           upload, retry and delete photos. Cannot delete the batch,
- *           download originals, share it, see members, or manage agent links.
+ *           batch, view previews, download originals (with GPS), rename it
+ *           and edit its notes, and upload, retry and delete photos. Cannot
+ *           delete the batch, share it, see members, or manage agent links.
  * - anyone else: the batch does not exist for them (404).
  */
 type Vars = { user: string };
@@ -344,11 +344,10 @@ api.get("/images/:id/preview", async (c) => {
   return new Response(object.body, { headers: { "Content-Type": "image/jpeg", "Cache-Control": "private, no-store" } });
 });
 
-/** Original bytes, including GPS location. Owner only. */
+/** Original bytes, including GPS location. Owners and editors. */
 api.get("/images/:id/original", async (c) => {
   const access = await imageAccess(c.env, c.req.param("id"), c.get("user"));
   if (!access || access.image.status !== "uploaded") return notFound(c);
-  if (access.role !== "owner") return ownerOnly(c);
   const { image } = access;
   const object = await c.env.PHOTOS.get(image.original_key);
   if (!object) return notFound(c);

@@ -360,15 +360,19 @@ describe("per-user isolation and sharing", () => {
     expect((await json(await call(`/api/batches/${alice.batchId}`, {}, ALICE))).body.batch).toMatchObject({ title: "Shelf (Bob)", notes: "Count by shelf" });
     expect((await json(await call(agentPath(alice.grant.manifestUrl)))).body.batch.title).toBe("Shelf (Bob)");
 
-    // Deleting the batch, originals (even of his own upload), sharing and agent links stay with the owner.
+    // Originals, GPS included, are byte-for-byte what was uploaded.
+    const original = await call(`/api/images/${bobs.image.id}/original`, {}, BOB);
+    expect(original.status).toBe(200);
+    expect(new Uint8Array(await original.arrayBuffer())).toEqual(otherJpeg());
+
+    // Deleting the batch, sharing and agent links stay with the owner.
     const s = async (path: string, init: RequestInit = {}) => (await call(path, init, BOB)).status;
     expect({
-      original: await s(`/api/images/${bobs.image.id}/original`),
       createGrant: await s(`/api/batches/${alice.batchId}/grants`, { method: "POST", body: "{}" }),
       revokeGrant: await s(`/api/grants/${alice.grant.grant.id}`, { method: "DELETE" }),
       addMember: await s(`/api/batches/${alice.batchId}/members`, { method: "POST", body: JSON.stringify({ email: CAROL }) }),
       deleteBatch: await s(`/api/batches/${alice.batchId}`, { method: "DELETE" }),
-    }).toEqual({ original: 403, createGrant: 403, revokeGrant: 404, addMember: 403, deleteBatch: 403 });
+    }).toEqual({ createGrant: 403, revokeGrant: 404, addMember: 403, deleteBatch: 403 });
     expect((await call(`/api/batches/${alice.batchId}`, {}, ALICE)).status).toBe(200);
 
     // Carol was never added.

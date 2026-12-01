@@ -23,7 +23,7 @@ Signing in through Access only proves who you are. The Access policy is the sign
 | --- | --- | --- | --- |
 | See the batch in their list, view photos (location-stripped JPEG previews) | ✓ | ✓ | 404 |
 | Upload photos, retry or discard incomplete uploads, delete photos | ✓ | ✓ | 404 |
-| Download originals (keep GPS location) | ✓ | 403 | 404 |
+| Download originals (keep GPS location) | ✓ | ✓ | 404 |
 | Rename the batch, edit its notes | ✓ | ✓ | 404 |
 | Delete the batch | ✓ | 403 | 404 |
 | Share with or unshare people, see who it is shared with | ✓ | 403 | 404 |
