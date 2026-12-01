@@ -73,11 +73,9 @@ async function loadBatch() {
   currentRole = batch.role;
   const isOwner = batch.role === "owner";
   for (const node of document.querySelectorAll("[data-owner-only]")) node.hidden = !isOwner;
-  $("#viewer-actions").hidden = isOwner;
+  $("#member-actions").hidden = isOwner;
   $("#shared-by").hidden = isOwner;
-  $("#shared-by").textContent = isOwner ? "" : `Shared with you by ${batch.ownerEmail} (view only)`;
-  $("#batch-title").readOnly = !isOwner;
-  $("#batch-notes").readOnly = !isOwner;
+  $("#shared-by").textContent = isOwner ? "" : `Shared with you by ${batch.ownerEmail}`;
   $("#batch-title").value = batch.title;
   $("#batch-notes").value = batch.notes;
   renderImages(images);
@@ -100,7 +98,7 @@ function renderImages(images) {
         "div",
         { className: "caption" },
         el("span", { textContent: `${img.position}. ${img.filename}`, title: `${img.filename} · ${fmtBytes(img.bytes)}` }),
-        currentRole === "owner" ? el("button", { type: "button", textContent: "Delete", onclick: () => deleteImage(img) }) : null,
+        el("button", { type: "button", textContent: "Delete", onclick: () => deleteImage(img) }),
       ),
     ),
   );
@@ -129,7 +127,7 @@ function renderMembers(members) {
       el(
         "li",
         {},
-        el("div", {}, el("strong", { textContent: m.email }), el("div", { className: "meta", textContent: `Viewer · added ${fmtDate(m.addedAt)}` })),
+        el("div", {}, el("strong", { textContent: m.email }), el("div", { className: "meta", textContent: `Can edit photos · added ${fmtDate(m.addedAt)}` })),
         el("button", { type: "button", className: "danger", textContent: "Remove", onclick: () => removeMember(m.email) }),
       ),
     ),
@@ -376,7 +374,7 @@ for (const input of [$("#camera-input"), $("#file-input")]) {
 }
 
 const saveBatch = async () => {
-  if (!currentBatchId || currentRole !== "owner") return;
+  if (!currentBatchId) return;
   await api(`/batches/${currentBatchId}`, {
     method: "PATCH",
     body: JSON.stringify({ title: $("#batch-title").value, notes: $("#batch-notes").value }),

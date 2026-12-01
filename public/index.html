@@ -29,7 +29,7 @@
           <textarea id="batch-notes" rows="2" maxlength="4000" placeholder="Notes for whoever processes this batch"></textarea>
         </div>
 
-        <div class="pickers" data-owner-only>
+        <div class="pickers">
           <label class="button primary">
             Take photo
             <input id="camera-input" type="file" accept="image/*" capture="environment" hidden />
@@ -48,7 +48,7 @@
 
         <div data-owner-only>
         <h2>Shared with</h2>
-        <p class="meta">Batches are private. People you add here must sign in with their own account and can view photos, but cannot upload, edit, delete, download originals, or create agent links.</p>
+        <p class="meta">Batches are private. People you add here sign in with their own account and can rename the batch, edit its notes, and add and delete photos. Only you can delete the batch, download originals, share it, or create agent links.</p>
         <form id="new-member">
           <input name="email" type="email" placeholder="name@fdp.io" required maxlength="254" autocomplete="off" />
           <button type="submit">Share</button>
@@ -77,7 +77,7 @@
 
         <p class="danger-zone"><button id="delete-batch" type="button" class="danger">Delete batch</button></p>
         </div>
-        <p class="danger-zone" id="viewer-actions" hidden><button id="leave-batch" type="button" class="danger">Remove from my batches</button></p>
+        <p class="danger-zone" id="member-actions" hidden><button id="leave-batch" type="button" class="danger">Remove from my batches</button></p>
       </section>
     </main>
 

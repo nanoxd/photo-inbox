@@ -19,17 +19,19 @@ The app does no AI interpretation and has no spreadsheet integration. Agents do 
 
 Signing in through Access only proves who you are. The Access policy is the sign-in gate (for example, any `@fdp.io` address); it does not grant access to anyone's data. Every API request is then authorized in the Worker against D1:
 
-| Action | Owner | Viewer (shared with) | Anyone else |
+| Action | Owner | Shared with (editor) | Anyone else |
 | --- | --- | --- | --- |
 | See the batch in their list, view photos (location-stripped JPEG previews) | ✓ | ✓ | 404 |
-| Upload, delete photos, edit title and notes, delete the batch | ✓ | 403 | 404 |
+| Upload photos, retry or discard incomplete uploads, delete photos | ✓ | ✓ | 404 |
 | Download originals (keep GPS location) | ✓ | 403 | 404 |
+| Rename the batch, edit its notes | ✓ | ✓ | 404 |
+| Delete the batch | ✓ | 403 | 404 |
 | Share with or unshare people, see who it is shared with | ✓ | 403 | 404 |
 | Create or revoke agent links | ✓ | 403 | 404 |
 | Remove themselves from a shared batch | — | ✓ | 404 |
 
 * New batches are private. The owner shares a batch by entering a person's email address, and that person sees it after signing in with the same address (compared case-insensitively). Removing them takes effect on their next request.
-* Viewers never see incomplete uploads.
+* Anyone the batch is shared with can delete any photo in it, including the owner's. Deletes are permanent.
 * Access service tokens carry no email, so they cannot use the app.
 * Agent links are separate, explicit grants on one batch and do not depend on membership (see below).
 
