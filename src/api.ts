@@ -11,7 +11,7 @@ import { type AppEnv, MAX_UPLOAD_BYTES, isLocalHost, newId, newToken, normalizeC
  * - owner:  the user who created the batch. Full control.
  * - editor: a person the owner explicitly shared the batch with. Can list the
  *           batch, view previews, download originals (with GPS), rename it
- *           and edit its notes, upload, retry and delete photos, and set the
+ *           and edit its notes, upload, retry, delete and restore photos, set the
  *           processed mark. Cannot delete the batch, share it, see members,
  *           or manage agent links.
  * - anyone else: the batch does not exist for them (404).
@@ -58,6 +58,8 @@ export type ImageRow = {
   uploaded_at: string | null;
   processed_at: string | null;
   processed_by: string | null;
+  deleted_at: string | null;
+  deleted_by: string | null;
 };
 type GrantRow = {
   id: string;
@@ -101,19 +103,46 @@ async function imageAccess(env: AppEnv, imageId: string, user: string) {
 }
 
 /**
- * Sets (by = who) or clears (by = null) the processed mark on an uploaded photo
- * in the batch. Setting is idempotent: a retry keeps the first time and marker.
- * Returns the updated row, or null when the photo is not in the batch.
+ * Sets (by = who) or clears (by = null) the processed mark on a live uploaded
+ * photo in the batch. Setting is idempotent: a retry keeps the first time and
+ * marker, and may complete the batch, which empties its trash.
+ * Returns the updated row, or null when the photo is not live in the batch.
  */
 export async function setProcessed(env: AppEnv, batchId: string, imageId: string, by: string | null) {
+  const live = "id = ? AND batch_id = ? AND status = 'uploaded' AND deleted_at IS NULL";
   const update =
     by === null
-      ? env.DB.prepare("UPDATE images SET processed_at = NULL, processed_by = NULL WHERE id = ? AND batch_id = ? AND status = 'uploaded'").bind(imageId, batchId)
-      : env.DB.prepare(
-          "UPDATE images SET processed_at = COALESCE(processed_at, ?), processed_by = COALESCE(processed_by, ?) WHERE id = ? AND batch_id = ? AND status = 'uploaded'",
-        ).bind(nowIso(), by, imageId, batchId);
+      ? env.DB.prepare(`UPDATE images SET processed_at = NULL, processed_by = NULL WHERE ${live}`).bind(imageId, batchId)
+      : env.DB.prepare(`UPDATE images SET processed_at = COALESCE(processed_at, ?), processed_by = COALESCE(processed_by, ?) WHERE ${live}`).bind(
+          nowIso(),
+          by,
+          imageId,
+          batchId,
+        );
   if (!(await update.run()).meta.changes) return null;
+  if (by !== null) await purgeTrashIfProcessed(env, batchId);
   return env.DB.prepare("SELECT * FROM images WHERE id = ?").bind(imageId).first<ImageRow>();
+}
+
+/**
+ * Permanently deletes the batch's trashed photos, rows and stored files, once
+ * at least one live photo remains and every live photo is uploaded and marked
+ * processed. An incomplete upload or an empty batch keeps the trash. The check
+ * and the delete are one statement, so a concurrent unmark or upload either
+ * lands first and keeps the trash, or lands after the purge.
+ */
+export async function purgeTrashIfProcessed(env: AppEnv, batchId: string) {
+  const { results } = await env.DB.prepare(
+    `DELETE FROM images WHERE batch_id = ?1 AND deleted_at IS NOT NULL
+       AND EXISTS (SELECT 1 FROM images WHERE batch_id = ?1 AND deleted_at IS NULL)
+       AND NOT EXISTS (SELECT 1 FROM images WHERE batch_id = ?1 AND deleted_at IS NULL AND (status <> 'uploaded' OR processed_at IS NULL))
+     RETURNING original_key, derivative_key`,
+  )
+    .bind(batchId)
+    .all<{ original_key: string; derivative_key: string | null }>();
+  const keys = results.flatMap((r) => [r.original_key, ...(r.derivative_key ? [r.derivative_key] : [])]);
+  if (keys.length) await env.PHOTOS.delete(keys);
+  return results.length;
 }
 
 const touchBatch = (env: AppEnv, id: string) =>
@@ -172,6 +201,7 @@ const publicImage = (row: ImageRow) => ({
   createdAt: row.created_at,
   uploadedAt: row.uploaded_at,
   processed: row.processed_at ? { at: row.processed_at, by: row.processed_by } : null,
+  trashed: row.deleted_at ? { at: row.deleted_at, by: row.deleted_by } : null,
 });
 
 const publicGrant = (row: GrantRow) => ({
@@ -215,7 +245,7 @@ api.put("/settings", async (c) => {
 api.get("/batches", async (c) => {
   const { results } = await c.env.DB.prepare(
     `SELECT b.*, CASE WHEN b.owner_email = ?1 THEN 'owner' ELSE m.role END AS role, ${DELETES_AT} AS deletes_at,
-       (SELECT COUNT(*) FROM images i WHERE i.batch_id = b.id AND i.status = 'uploaded') AS uploaded_count,
+       (SELECT COUNT(*) FROM images i WHERE i.batch_id = b.id AND i.status = 'uploaded' AND i.deleted_at IS NULL) AS uploaded_count,
        (SELECT COUNT(*) FROM images i WHERE i.batch_id = b.id AND i.status = 'pending') AS pending_count
      FROM batches b LEFT JOIN batch_members m ON m.batch_id = b.id AND m.email = ?1
      LEFT JOIN user_settings s ON s.email = b.owner_email
@@ -375,6 +405,12 @@ api.post("/batches/:id/uploads", async (c) => {
   }
   // Same bytes selected again under a new clientId: reuse the existing image.
   const duplicate = image.client_id !== clientId;
+  // Selecting a trashed photo again takes it back out of the trash.
+  if (image.deleted_at) {
+    await c.env.DB.prepare("UPDATE images SET deleted_at = NULL, deleted_by = NULL WHERE id = ?").bind(image.id).run();
+    await touchBatch(c.env, batch.id);
+    image = { ...image, deleted_at: null, deleted_by: null };
+  }
 
   if (image.status === "uploaded") return c.json({ image: publicImage(image), upload: null, duplicate });
   if (image.bytes !== bytes || image.content_type !== contentType || image.sha256 !== sha256) {
@@ -409,14 +445,41 @@ api.post("/images/:id/complete", async (c) => {
   return c.json({ image: publicImage(updated) });
 });
 
+/**
+ * Uploaded photos move to the batch's trash. Incomplete uploads have nothing
+ * worth restoring and are removed immediately.
+ */
 api.delete("/images/:id", async (c) => {
   const access = await imageAccess(c.env, c.req.param("id"), c.get("user"));
   if (!access) return notFound(c);
   const { image } = access;
-  await c.env.DB.prepare("DELETE FROM images WHERE id = ?").bind(image.id).run();
-  await c.env.PHOTOS.delete([image.original_key, ...(image.derivative_key ? [image.derivative_key] : [])]);
-  await touchBatch(c.env, image.batch_id);
-  return c.json({ deleted: image.id });
+  if (image.status === "pending") {
+    await c.env.DB.prepare("DELETE FROM images WHERE id = ?").bind(image.id).run();
+    await c.env.PHOTOS.delete(image.original_key);
+    await touchBatch(c.env, image.batch_id);
+    // The incomplete upload may have been all that kept the batch from being done.
+    await purgeTrashIfProcessed(c.env, image.batch_id);
+    return c.json({ deleted: image.id });
+  }
+  if (!image.deleted_at) {
+    await c.env.DB.prepare("UPDATE images SET deleted_at = ?, deleted_by = ? WHERE id = ? AND deleted_at IS NULL")
+      .bind(nowIso(), c.get("user"), image.id)
+      .run();
+    await touchBatch(c.env, image.batch_id);
+    await purgeTrashIfProcessed(c.env, image.batch_id);
+  }
+  return c.json({ trashed: image.id });
+});
+
+api.post("/images/:id/restore", async (c) => {
+  const access = await imageAccess(c.env, c.req.param("id"), c.get("user"));
+  if (!access || !access.image.deleted_at) return notFound(c);
+  await c.env.DB.prepare("UPDATE images SET deleted_at = NULL, deleted_by = NULL WHERE id = ?").bind(access.image.id).run();
+  await touchBatch(c.env, access.image.batch_id);
+  // A restored photo that was already processed may complete the batch.
+  await purgeTrashIfProcessed(c.env, access.image.batch_id);
+  const updated = await c.env.DB.prepare("SELECT * FROM images WHERE id = ?").bind(access.image.id).first<ImageRow>();
+  return updated ? c.json({ image: publicImage(updated) }) : notFound(c);
 });
 
 /** Location-stripped JPEG. Owners and editors. */

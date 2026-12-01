@@ -22,7 +22,7 @@ Signing in through Access only proves who you are. The Access policy is the sign
 | Action | Owner | Shared with (editor) | Anyone else |
 | --- | --- | --- | --- |
 | See the batch in their list, view photos (location-stripped JPEG previews) | ✓ | ✓ | 404 |
-| Upload photos, retry or discard incomplete uploads, delete photos | ✓ | ✓ | 404 |
+| Upload photos, retry or discard incomplete uploads, move photos to the trash and restore them | ✓ | ✓ | 404 |
 | Mark photos processed, or clear the mark | ✓ | ✓ | 404 |
 | Download originals (keep GPS location) | ✓ | ✓ | 404 |
 | Rename the batch, edit its notes | ✓ | ✓ | 404 |
@@ -33,7 +33,7 @@ Signing in through Access only proves who you are. The Access policy is the sign
 | Remove themselves from a shared batch | — | ✓ | 404 |
 
 * New batches are private. The owner shares a batch by entering a person's email address, and that person sees it after signing in with the same address (compared case-insensitively). Removing them takes effect on their next request.
-* Anyone the batch is shared with can delete any photo in it, including the owner's. Deletes are permanent.
+* Anyone the batch is shared with can delete any photo in it, including the owner's. Deleted photos go to the batch's trash (see below).
 * Access service tokens carry no email, so they cannot use the app.
 * Agent links are separate, explicit grants on one batch and do not depend on membership (see below).
 
@@ -49,6 +49,12 @@ Each photo has an optional processed mark (`processed: { at, by }` or `null`), s
 Each user can set, under **Settings**, how long the batches they own are kept: never (the default), or a number of days after the batch was created (the presets are 7, 30, 90 and 365; the API accepts 1 to 3650 via `PUT /api/settings` with `{"retentionDays": 30}` or `null`). The setting applies to all of that user's batches, existing and new, so shortening it can make older batches due at once; the UI says how many before saving. Batches shared with you follow their owner's setting.
 
 Every batch shows its deletion date (`deletesAt` in the API) to the owner and the people it is shared with. An hourly cron trigger permanently deletes batches past their date, with all their photos, stored files, shares and agent links, so a batch can outlive its date by up to an hour. There is no warning beyond the date shown on the batch.
+
+### Trash
+
+Deleting an uploaded photo, by the owner or a shared person, moves it to the batch's trash. Trashed photos disappear from agent manifests and image URLs and cannot be marked, but people on the batch still see them in a **Trash** section and can **Restore** them (`POST /api/images/:id/restore`). Selecting the same photo again also restores it.
+
+The trash empties itself: as soon as at least one photo remains and every remaining photo is uploaded and marked processed, the trashed photos and their stored files (original and JPEG) are permanently deleted. Until then they stay, with no time limit. An incomplete upload counts as unprocessed, and a batch whose photos are all in the trash keeps them. Clearing a mark afterwards does not bring purged photos back. Incomplete uploads are discarded immediately instead of going to the trash. Deleting the whole batch (owner only) still removes everything at once.
 
 ### Upload flow
 
