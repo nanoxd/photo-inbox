@@ -64,7 +64,7 @@ async function loadBatches() {
             b.role === "owner" ? null : `shared by ${b.ownerEmail}`,
             b.deletesAt ? `deletes ${fmtDate(b.deletesAt)}` : null,
             b.clearsAt ? `empty, clears ${fmtDate(b.clearsAt)}` : null,
-            `${b.uploadedCount} photos${b.pendingCount ? `, ${b.pendingCount} incomplete` : ""}`,
+            `${b.uploadedCount} photos${b.pendingCount ? `, ${b.pendingCount} incomplete` : ""}${b.failedCount ? `, ${b.failedCount} failed` : ""}`,
             fmtDate(b.updatedAt),
           ]
             .filter(Boolean)
@@ -162,7 +162,12 @@ function renderImages(images) {
       el(
         "li",
         {},
-        el("div", { className: "placeholder", textContent: `Incomplete upload. Select ${img.filename} again to finish it.` }),
+        el("div", {
+          className: img.uploadFailed ? "placeholder failed" : "placeholder",
+          textContent: img.uploadFailed
+            ? `Upload failed. Select ${img.filename} again to retry, or discard it.`
+            : `Incomplete upload. Select ${img.filename} again to finish it.`,
+        }),
         el(
           "div",
           { className: "caption" },
