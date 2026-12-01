@@ -100,6 +100,11 @@ function renderImages(images) {
         el("span", { textContent: `${img.position}. ${img.filename}`, title: `${img.filename} · ${fmtBytes(img.bytes)}` }),
         el("button", { type: "button", textContent: "Delete", onclick: () => deleteImage(img) }),
       ),
+      el(
+        "div",
+        { className: "caption actions" },
+        el("a", { href: `/api/images/${img.id}/original`, textContent: "Original", title: "Original file, keeps GPS location" }),
+      ),
     ),
   );
   // Rows registered but never confirmed: the upload stopped (tab closed, app backgrounded, network lost).
