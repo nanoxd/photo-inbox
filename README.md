@@ -11,8 +11,27 @@ The app does no AI interpretation and has no spreadsheet integration. Agents do 
 | Web UI + API | Workers (TypeScript, Hono) + static assets | No build step. The Worker runs before every asset (`run_worker_first`). |
 | Originals and agent JPEGs | R2 (private bucket) | No public access and no r2.dev URL. Browsers upload with presigned PUT URLs. |
 | Batches, images, links | D1 | Schema in `migrations/`. |
-| Owner sign-in | Cloudflare Access | The Worker also checks the Access JWT on every owner request (UI and API). |
+| Sign-in | Cloudflare Access | Identifies the user. The Worker also checks the Access JWT on every UI and API request. |
+| Batch permissions | D1 (`batches.owner_email`, `batch_members`) | Every batch belongs to one user and is private unless shared with selected people. |
 | HEIC/PNG/… → JPEG | Images binding | Rotated upright, scaled to fit 2048 px, and all EXIF/XMP/IPTC removed. |
+
+### Users, ownership and sharing
+
+Signing in through Access only proves who you are. The Access policy is the sign-in gate (for example, any `@fdp.io` address); it does not grant access to anyone's data. Every API request is then authorized in the Worker against D1:
+
+| Action | Owner | Viewer (shared with) | Anyone else |
+| --- | --- | --- | --- |
+| See the batch in their list, view photos (location-stripped JPEG previews) | ✓ | ✓ | 404 |
+| Upload, delete photos, edit title and notes, delete the batch | ✓ | 403 | 404 |
+| Download originals (keep GPS location) | ✓ | 403 | 404 |
+| Share with or unshare people, see who it is shared with | ✓ | 403 | 404 |
+| Create or revoke agent links | ✓ | 403 | 404 |
+| Remove themselves from a shared batch | — | ✓ | 404 |
+
+* New batches are private. The owner shares a batch by entering a person's email address, and that person sees it after signing in with the same address (compared case-insensitively). Removing them takes effect on their next request.
+* Viewers never see incomplete uploads.
+* Access service tokens carry no email, so they cannot use the app.
+* Agent links are separate, explicit grants on one batch and do not depend on membership (see below).
 
 ### Upload flow
 
@@ -60,7 +79,7 @@ Originals keep all camera metadata, including GPS location. They are served only
 
 ## Security model
 
-* **Owner:** a Cloudflare Access application protects the hostname. The Worker independently verifies the `Cf-Access-Jwt-Assertion` (RS256, team issuer, application AUD) for `/` and `/api/*`. It fails closed when Access is not configured. (`ctx.access` is not used because Workers with static assets do not receive it.)
+* **Users:** a Cloudflare Access application protects the hostname. The Worker independently verifies the `Cf-Access-Jwt-Assertion` (RS256, team issuer, application AUD) for `/` and `/api/*`. It fails closed when Access is not configured. The verified email is the user's identity; batch ownership and membership checks in D1 decide what they can see or do. (`ctx.access` is not used because Workers with static assets do not receive it.)
 * **Agents:** `/a/*` is bypassed in Access and authorized only by the link token.
 * **Storage:** the bucket stays private. Presigned PUTs cover one key, expire after 15 minutes, and require the signed Content-Type. The R2 CORS policy only allows `PUT` from the app origin.
 * **Local dev:** `npm run dev` passes `DEV_OWNER_EMAIL`, which is honoured only for requests whose host is `localhost`. Never set it on the deployed Worker.
@@ -71,7 +90,7 @@ Originals keep all camera metadata, including GPS location. They are served only
 ```sh
 npm ci
 npm run db:migrate:local
-npm run dev            # http://localhost:8787, signed in as DEV_OWNER_EMAIL (default dev@localhost)
+npm run dev            # http://localhost:8787, signed in as DEV_OWNER_EMAIL (default dev@localhost); run `DEV_OWNER_EMAIL=bob@example.com npm run dev` to act as another user
 npm run check          # typecheck + tests + bundle dry run
 ```
 

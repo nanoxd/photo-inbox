@@ -23,12 +23,13 @@
       </section>
 
       <section id="batch-view" hidden>
+        <p id="shared-by" class="meta" hidden></p>
         <div class="batch-head">
           <input id="batch-title" maxlength="200" aria-label="Batch title" />
           <textarea id="batch-notes" rows="2" maxlength="4000" placeholder="Notes for whoever processes this batch"></textarea>
         </div>
 
-        <div class="pickers">
+        <div class="pickers" data-owner-only>
           <label class="button primary">
             Take photo
             <input id="camera-input" type="file" accept="image/*" capture="environment" hidden />
@@ -44,6 +45,15 @@
 
         <h2>Photos <span id="photo-count"></span></h2>
         <ul id="images" class="grid"></ul>
+
+        <div data-owner-only>
+        <h2>Shared with</h2>
+        <p class="meta">Batches are private. People you add here must sign in with their own account and can view photos, but cannot upload, edit, delete, download originals, or create agent links.</p>
+        <form id="new-member">
+          <input name="email" type="email" placeholder="name@fdp.io" required maxlength="254" autocomplete="off" />
+          <button type="submit">Share</button>
+        </form>
+        <ul id="members" class="list"></ul>
 
         <h2>Agent links</h2>
         <form id="new-grant" class="grant-form">
@@ -66,6 +76,8 @@
         <ul id="grants" class="list"></ul>
 
         <p class="danger-zone"><button id="delete-batch" type="button" class="danger">Delete batch</button></p>
+        </div>
+        <p class="danger-zone" id="viewer-actions" hidden><button id="leave-batch" type="button" class="danger">Remove from my batches</button></p>
       </section>
     </main>
 
