@@ -1,0 +1,36 @@
+import { Hono } from "hono";
+import { agent } from "./agent";
+import { ownerEmail } from "./auth";
+import { owner } from "./owner";
+import type { AppEnv } from "./util";
+
+const app = new Hono<{ Bindings: AppEnv; Variables: { owner: string } }>();
+
+// Agent links: authorized only by the token in the path, never by Access.
+app.route("/a", agent);
+
+app.get("/healthz", (c) => c.json({ ok: true }));
+
+// Everything else, the owner API and the static UI, requires a valid Access token.
+app.use("*", async (c, next) => {
+  const email = await ownerEmail(c.req.raw, c.env);
+  if (!email) {
+    const isApi = new URL(c.req.url).pathname.startsWith("/api/");
+    return isApi ? c.json({ error: "unauthorized" }, 401) : c.text("Unauthorized: sign in through Cloudflare Access.", 401);
+  }
+  c.set("owner", email);
+  await next();
+  c.res.headers.set("X-Content-Type-Options", "nosniff");
+  c.res.headers.set("Referrer-Policy", "no-referrer");
+  c.res.headers.set("X-Frame-Options", "DENY");
+});
+
+app.route("/api", owner);
+app.all("/api/*", (c) => c.json({ error: "not_found" }, 404));
+// Copy so the security headers above can be set; asset responses have immutable headers.
+app.all("*", async (c) => {
+  const res = await c.env.ASSETS.fetch(c.req.raw);
+  return new Response(res.body, res);
+});
+
+export default app;
