@@ -46,9 +46,11 @@ Each photo has an optional processed mark (`processed: { at, by }` or `null`), s
 
 ### Automatic deletion (retention)
 
-Each user can set, under **Settings**, how long the batches they own are kept: never (the default), or a number of days after the batch was created (the presets are 7, 30, 90 and 365; the API accepts 1 to 3650 via `PUT /api/settings` with `{"retentionDays": 30}` or `null`). The setting applies to all of that user's batches, existing and new, so shortening it can make older batches due at once; the UI says how many before saving. Batches shared with you follow their owner's setting.
+Each user can set, under **Settings**, how long the batches they own are kept: never (the default), or a number of days after the batch's last activity (the presets are 7, 30, 90 and 365; the API accepts 1 to 3650 via `PUT /api/settings` with `{"retentionDays": 30}` or `null`). The setting applies to all of that user's batches, existing and new, so shortening it can make older batches due at once; the UI says how many before saving. Batches shared with you follow their owner's setting.
 
 Every batch shows its deletion date (`deletesAt` in the API) to the owner and the people it is shared with. An hourly cron trigger permanently deletes batches past their date, with all their photos, stored files, shares and agent links, so a batch can outlive its date by up to an hour. There is no warning beyond the date shown on the batch.
+
+Activity is any change to the batch or its photos by the owner, a shared person or an agent link: an upload, a delete or restore, a title or notes edit, or setting or clearing a processed mark. Viewing the batch, sharing it and managing agent links do not count. Each activity moves the deletion date forward. The time of the last activity is the batch's `updatedAt`; migration `0007_activity_from_marks.sql` moved it forward to the latest processed mark for batches that existed before marks counted, so existing batches start from their latest change, or creation.
 
 ### Empty batches
 

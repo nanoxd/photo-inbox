@@ -49,7 +49,7 @@ async function loadBatches() {
   $("#retention").value = settings.retentionDays === null ? "" : String(settings.retentionDays);
   if ($("#retention").value !== (settings.retentionDays === null ? "" : String(settings.retentionDays))) {
     // A period set through the API that is not one of the presets.
-    $("#retention").append(el("option", { value: String(settings.retentionDays), textContent: `${settings.retentionDays} days after creation` }));
+    $("#retention").append(el("option", { value: String(settings.retentionDays), textContent: `${settings.retentionDays} days after last activity` }));
     $("#retention").value = String(settings.retentionDays);
   }
   $("#batch-list").replaceChildren(
@@ -438,10 +438,10 @@ $("#retention").addEventListener("change", async (e) => {
   const days = select.value === "" ? null : Number(select.value);
   if (days !== null) {
     const cutoff = Date.now() - days * 24 * 3600_000;
-    const due = ownedBatches.filter((b) => Date.parse(b.createdAt) <= cutoff).length;
+    const due = ownedBatches.filter((b) => Date.parse(b.updatedAt) <= cutoff).length;
     const message = due
-      ? `${due} of your batches ${due === 1 ? "is" : "are"} older than ${days} days and will be permanently deleted within the hour. Continue?`
-      : `Batches you own will be permanently deleted ${days} days after they were created. Continue?`;
+      ? `${due} of your batches ${due === 1 ? "has" : "have"} had no activity for ${days} days and will be permanently deleted within the hour. Continue?`
+      : `Batches you own will be permanently deleted ${days} days after their last activity. Continue?`;
     if (!confirm(message)) {
       await loadBatches();
       return;

@@ -40,12 +40,13 @@ export const TRASH_DAYS = 14;
 const DAY_MS = 24 * 3600_000;
 const plusDays = (iso: string, days: number) => new Date(Date.parse(iso) + days * DAY_MS).toISOString();
 /**
- * SQL for a batch's deletion time from its owner's retention setting: creation
- * time plus retention_days, in the same ISO format as created_at, or NULL.
+ * SQL for a batch's deletion time from its owner's retention setting: its last
+ * activity (updated_at, see touchBatch) plus retention_days, in the same ISO
+ * format as created_at, or NULL.
  * Expects batches aliased b and user_settings aliased s.
  */
 const DELETES_AT = `CASE WHEN s.retention_days IS NULL THEN NULL
-  ELSE strftime('%Y-%m-%dT%H:%M:%fZ', b.created_at, '+' || s.retention_days || ' days') END`;
+  ELSE strftime('%Y-%m-%dT%H:%M:%fZ', b.updated_at, '+' || s.retention_days || ' days') END`;
 /** An empty batch is cleared this long after its latest upload, or its creation if it never had one. */
 export const EMPTY_BATCH_DAYS = 14;
 /**
@@ -139,6 +140,7 @@ export async function setProcessed(env: AppEnv, batchId: string, imageId: string
           batchId,
         );
   if (!(await update.run()).meta.changes) return null;
+  await touchBatch(env, batchId);
   if (by !== null) await purgeTrashIfProcessed(env, batchId);
   return env.DB.prepare("SELECT * FROM images WHERE id = ?").bind(imageId).first<ImageRow>();
 }
@@ -193,6 +195,12 @@ export async function purgeExpiredTrash(env: AppEnv, now = nowIso()) {
   return results.map((r) => r.id);
 }
 
+/**
+ * Records activity on the batch: an upload, a delete or restore, a title or
+ * notes edit (which sets updated_at itself), or a processed mark, by the owner,
+ * a shared person or an agent link. Retention counts from it. Viewing, sharing
+ * and agent link changes do not count.
+ */
 const touchBatch = (env: AppEnv, id: string) =>
   env.DB.prepare("UPDATE batches SET updated_at = ? WHERE id = ?").bind(nowIso(), id).run();
 
