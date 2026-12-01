@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { agent } from "./agent";
 import { userEmail } from "./auth";
-import { api, deleteExpiredBatches, purgeExpiredTrash } from "./api";
+import { api, clearEmptyBatches, deleteExpiredBatches, purgeExpiredTrash } from "./api";
 import type { AppEnv } from "./util";
 
 const app = new Hono<{ Bindings: AppEnv; Variables: { user: string } }>();
@@ -37,8 +37,9 @@ app.all("*", async (c) => {
 
 export default {
   fetch: app.fetch,
-  // Hourly cron trigger (wrangler.jsonc): enforce each owner's retention period
-  // and permanently delete photos that have been in the trash too long.
+  // Hourly cron trigger (wrangler.jsonc): enforce each owner's retention period,
+  // permanently delete photos that have been in the trash too long, and clear
+  // batches that have been empty too long.
   async scheduled(_controller, env, ctx) {
     ctx.waitUntil(
       deleteExpiredBatches(env).then((ids) => {
@@ -48,6 +49,11 @@ export default {
     ctx.waitUntil(
       purgeExpiredTrash(env).then((ids) => {
         if (ids.length) console.log(`trash: permanently deleted ${ids.length} photo(s)`, ids);
+      }),
+    );
+    ctx.waitUntil(
+      clearEmptyBatches(env).then((ids) => {
+        if (ids.length) console.log(`empty: cleared ${ids.length} batch(es)`, ids);
       }),
     );
   },

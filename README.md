@@ -50,6 +50,10 @@ Each user can set, under **Settings**, how long the batches they own are kept: n
 
 Every batch shows its deletion date (`deletesAt` in the API) to the owner and the people it is shared with. An hourly cron trigger permanently deletes batches past their date, with all their photos, stored files, shares and agent links, so a batch can outlive its date by up to an hour. There is no warning beyond the date shown on the batch.
 
+### Empty batches
+
+A batch with no photos outside the trash (an incomplete upload counts as a photo) is deleted 14 days after its latest upload, or after its creation if nothing was ever uploaded, the same way retention deletes it: with any trashed photos, stored files, shares and agent links. The same hourly job does it, regardless of the owner's retention setting. Empty batches show the date (`clearsAt` in the API, `null` while the batch has photos). Adding a photo before then keeps the batch.
+
 ### Trash
 
 Deleting an uploaded photo, by the owner or a shared person, moves it to the batch's trash. Trashed photos disappear from agent manifests and image URLs and cannot be marked, but people on the batch still see them in a **Trash** section and can **Restore** them (`POST /api/images/:id/restore`). Selecting the same photo again also restores it.
