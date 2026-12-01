@@ -92,8 +92,11 @@ function renderImages(images) {
   const items = uploaded.map((img) =>
     el(
       "li",
-      {},
+      { className: img.processed ? "processed" : "" },
       el("img", { src: `/api/images/${img.id}/preview`, alt: img.filename, loading: "lazy" }),
+      img.processed
+        ? el("span", { className: "badge", textContent: "✓ Processed", title: `Marked by ${img.processed.by} at ${fmtDate(img.processed.at)}` })
+        : null,
       el(
         "div",
         { className: "caption" },
@@ -103,6 +106,11 @@ function renderImages(images) {
       el(
         "div",
         { className: "caption actions" },
+        el("button", {
+          type: "button",
+          textContent: img.processed ? "Unmark" : "Mark processed",
+          onclick: () => toggleProcessed(img),
+        }),
         el("a", { href: `/api/images/${img.id}/original`, textContent: "Original", title: "Original file, keeps GPS location" }),
       ),
     ),
@@ -161,6 +169,7 @@ function renderGrants(grants) {
             textContent: [
               g.revokedAt ? `Revoked ${fmtDate(g.revokedAt)}` : g.active ? `Expires ${fmtDate(g.expiresAt)}` : `Expired ${fmtDate(g.expiresAt)}`,
               g.includeOriginals ? "originals included" : "JPEGs only",
+              g.canMarkProcessed ? "can mark processed" : "read-only",
               g.lastUsedAt ? `last used ${fmtDate(g.lastUsedAt)}` : "never used",
             ].join(" · "),
           }),
@@ -169,6 +178,11 @@ function renderGrants(grants) {
       ),
     ),
   );
+}
+
+async function toggleProcessed(img) {
+  await api(`/images/${img.id}/processed`, { method: img.processed ? "DELETE" : "PUT" });
+  await loadBatch();
 }
 
 async function deleteImage(img) {
@@ -397,6 +411,7 @@ $("#new-grant").addEventListener("submit", async (e) => {
       label: form.label.value,
       expiresInHours: Number(form.expiresInHours.value),
       includeOriginals: form.includeOriginals.checked,
+      allowMarkProcessed: form.allowMarkProcessed.checked,
     }),
   });
   form.reset();

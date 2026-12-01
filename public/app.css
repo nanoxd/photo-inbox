@@ -50,5 +50,8 @@ form input:not([type=checkbox]) { flex: 1 1 180px; }
 .new-link input { flex: 1 1 240px; font-family: ui-monospace, monospace; font-size: 0.8rem; }
 .danger-zone { margin-top: 40px; }
 @media (max-width: 480px) { .grid { grid-template-columns: repeat(3, 1fr); } }
-.grid .actions { padding-top: 0; }
+.grid .badge { position: absolute; top: 6px; left: 6px; background: var(--good); color: white; border-radius: 6px; padding: 2px 6px; font-weight: 600; }
+.grid li.processed img { opacity: 0.6; }
+.grid .actions { padding-top: 0; flex-wrap: wrap; }
+.grid .actions button { flex: 1 1 100%; }
 .grid .actions a { font-size: 0.75rem; color: var(--accent); }

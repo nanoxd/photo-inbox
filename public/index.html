@@ -48,7 +48,7 @@
 
         <div data-owner-only>
         <h2>Shared with</h2>
-        <p class="meta">Batches are private. People you add here sign in with their own account and can rename the batch, edit its notes, add and delete photos, and download originals (which keep GPS location). Only you can delete the batch, share it, or create agent links.</p>
+        <p class="meta">Batches are private. People you add here sign in with their own account and can rename the batch, edit its notes, add, delete, and mark photos processed, and download originals (which keep GPS location). Only you can delete the batch, share it, or create agent links.</p>
         <form id="new-member">
           <input name="email" type="email" placeholder="name@fdp.io" required maxlength="254" autocomplete="off" />
           <button type="submit">Share</button>
@@ -66,6 +66,7 @@
             <option value="720">30 days</option>
           </select>
           <label class="check"><input type="checkbox" name="includeOriginals" /> Include originals (keeps GPS location)</label>
+          <label class="check"><input type="checkbox" name="allowMarkProcessed" checked /> Let the agent mark photos processed</label>
           <button type="submit">Create link</button>
         </form>
         <div id="new-link" class="new-link" hidden>
