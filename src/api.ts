@@ -143,21 +143,29 @@ export async function setProcessed(env: AppEnv, batchId: string, imageId: string
   return env.DB.prepare("SELECT * FROM images WHERE id = ?").bind(imageId).first<ImageRow>();
 }
 
+/** An upload still incomplete this long after it was registered counts as failed. */
+export const STALE_UPLOAD_HOURS = 24;
+const staleBefore = (now: string) => new Date(Date.parse(now) - STALE_UPLOAD_HOURS * 3600_000).toISOString();
+
 /**
- * Permanently deletes the batch's trashed photos, rows and stored files, once
- * at least one live photo remains and every live photo is uploaded and marked
- * processed. An incomplete upload or an empty batch keeps the trash. The check
+ * Permanently deletes a batch's trashed photos, rows and stored files, once at
+ * least one live uploaded photo remains and every live uploaded photo is marked
+ * processed. An incomplete upload keeps the trash until it is STALE_UPLOAD_HOURS
+ * old; then it counts as failed and is ignored, like a discarded one. A batch
+ * with no live uploaded photo keeps the trash. With batchId null, checks every
+ * batch (the hourly job, which catches uploads that became stale). The check
  * and the delete are one statement, so a concurrent unmark or upload either
  * lands first and keeps the trash, or lands after the purge.
  */
-export async function purgeTrashIfProcessed(env: AppEnv, batchId: string) {
+export async function purgeTrashIfProcessed(env: AppEnv, batchId: string | null, now = nowIso()) {
   const { results } = await env.DB.prepare(
-    `DELETE FROM images WHERE batch_id = ?1 AND deleted_at IS NOT NULL
-       AND EXISTS (SELECT 1 FROM images WHERE batch_id = ?1 AND deleted_at IS NULL)
-       AND NOT EXISTS (SELECT 1 FROM images WHERE batch_id = ?1 AND deleted_at IS NULL AND (status <> 'uploaded' OR processed_at IS NULL))
+    `DELETE FROM images WHERE deleted_at IS NOT NULL AND (?1 IS NULL OR batch_id = ?1)
+       AND EXISTS (SELECT 1 FROM images i WHERE i.batch_id = images.batch_id AND i.deleted_at IS NULL AND i.status = 'uploaded')
+       AND NOT EXISTS (SELECT 1 FROM images i WHERE i.batch_id = images.batch_id AND i.deleted_at IS NULL
+         AND ((i.status = 'uploaded' AND i.processed_at IS NULL) OR (i.status = 'pending' AND i.created_at > ?2)))
      RETURNING original_key, derivative_key`,
   )
-    .bind(batchId)
+    .bind(batchId, staleBefore(now))
     .all<{ original_key: string; derivative_key: string | null }>();
   await deleteObjects(env, results);
   return results.length;
@@ -250,6 +258,8 @@ const publicImage = (row: ImageRow) => ({
   bytes: row.bytes,
   sha256: row.sha256,
   status: row.status,
+  /** An incomplete upload older than STALE_UPLOAD_HOURS: shown as failed until it is selected again or discarded. */
+  uploadFailed: row.status === "pending" && row.created_at <= staleBefore(nowIso()),
   derivative: row.derivative_key ? "ready" : row.derivative_error ? "failed" : "pending",
   derivativeError: row.derivative_error,
   createdAt: row.created_at,
@@ -300,19 +310,21 @@ api.get("/batches", async (c) => {
   const { results } = await c.env.DB.prepare(
     `SELECT b.*, CASE WHEN b.owner_email = ?1 THEN 'owner' ELSE m.role END AS role, ${DELETES_AT} AS deletes_at, ${CLEARS_AT} AS clears_at,
        (SELECT COUNT(*) FROM images i WHERE i.batch_id = b.id AND i.status = 'uploaded' AND i.deleted_at IS NULL) AS uploaded_count,
-       (SELECT COUNT(*) FROM images i WHERE i.batch_id = b.id AND i.status = 'pending') AS pending_count
+       (SELECT COUNT(*) FROM images i WHERE i.batch_id = b.id AND i.status = 'pending' AND i.created_at > ?2) AS pending_count,
+       (SELECT COUNT(*) FROM images i WHERE i.batch_id = b.id AND i.status = 'pending' AND i.created_at <= ?2) AS failed_count
      FROM batches b LEFT JOIN batch_members m ON m.batch_id = b.id AND m.email = ?1
      LEFT JOIN user_settings s ON s.email = b.owner_email
      WHERE b.owner_email = ?1 OR m.email IS NOT NULL
      ORDER BY b.updated_at DESC`,
   )
-    .bind(c.get("user"))
-    .all<BatchRow & { role: Role; uploaded_count: number; pending_count: number }>();
+    .bind(c.get("user"), staleBefore(nowIso()))
+    .all<BatchRow & { role: Role; uploaded_count: number; pending_count: number; failed_count: number }>();
   return c.json({
     batches: results.map((b) => ({
       ...publicBatch(b, b.role),
       uploadedCount: b.uploaded_count,
       pendingCount: b.pending_count,
+      failedCount: b.failed_count,
     })),
   });
 });

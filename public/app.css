@@ -45,6 +45,7 @@ form input:not([type=checkbox]) { flex: 1 1 180px; }
 .grid .caption span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .grid button { min-height: 32px; padding: 4px 8px; font-size: 0.75rem; }
 .grid .placeholder { width: 100%; aspect-ratio: 1; display: grid; place-items: center; color: var(--muted); padding: 8px; text-align: center; }
+.grid .placeholder.failed { color: var(--bad); font-weight: 600; }
 .new-link { margin: 12px 0; padding: 12px; border: 1px solid var(--accent); border-radius: 8px; display: flex; flex-wrap: wrap; gap: 8px; }
 .new-link p { margin: 0; flex-basis: 100%; font-size: 0.9rem; }
 .new-link input { flex: 1 1 240px; font-family: ui-monospace, monospace; font-size: 0.8rem; }

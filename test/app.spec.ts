@@ -706,6 +706,82 @@ describe("trash", () => {
     expect(await env.PHOTOS.head((await row(a)).original_key)).not.toBeNull();
   });
 
+  it("an incomplete upload older than 24 hours shows as failed and no longer keeps the trash", async () => {
+    const { batchId, a, b, c } = await setup();
+    const register = async (bytes: Uint8Array, clientId: string) =>
+      (
+        await json(
+          await call(
+            `/api/batches/${batchId}/uploads`,
+            { method: "POST", body: JSON.stringify({ clientId, filename: "P.JPG", contentType: "image/jpeg", bytes: bytes.length, sha256: await sha256(bytes) }) },
+            BOB,
+          ),
+        )
+      ).body.image.id as string;
+    const bytes = new Uint8Array([...plainJpeg(), 1, 2, 3]);
+    const pending = await register(bytes, "stale-pending-1");
+    const registeredAgo = (ms: number) =>
+      env.DB.prepare("UPDATE images SET created_at = ? WHERE id = ?").bind(new Date(Date.now() - ms).toISOString(), pending).run();
+    const tile = async () => (await json(await call(`/api/batches/${batchId}`, {}, ALICE))).body.images.find((i: any) => i.id === pending);
+    const listed = async () => (await json(await call("/api/batches", {}, ALICE))).body.batches.find((x: any) => x.id === batchId);
+
+    await del(c, ALICE);
+    await markAs(a, ALICE);
+    await markAs(b, BOB);
+    await registeredAgo(24 * 3600_000 - 60_000);
+    expect((await tile()).uploadFailed).toBe(false);
+    expect(await listed()).toMatchObject({ pendingCount: 1, failedCount: 0 });
+    const ctx1 = createExecutionContext();
+    await worker.scheduled(createScheduledController({ cron: "17 * * * *" }), env, ctx1);
+    await waitOnExecutionContext(ctx1);
+    expect((await row(c)).deleted_at).not.toBeNull(); // Still within 24 hours: it keeps the trash.
+
+    await registeredAgo(24 * 3600_000 + 60_000);
+    expect((await tile()).uploadFailed).toBe(true);
+    expect(await listed()).toMatchObject({ pendingCount: 0, failedCount: 1 });
+    const files = await row(c);
+    const ctx2 = createExecutionContext();
+    await worker.scheduled(createScheduledController({ cron: "17 * * * *" }), env, ctx2);
+    await waitOnExecutionContext(ctx2);
+    expect(await row(c)).toBeNull();
+    expect(await env.PHOTOS.head(files.original_key)).toBeNull();
+    // The failed tile stays and can still be finished by selecting the photo again.
+    const again = await uploadFile(batchId, bytes, "stale-pending-1", "P.JPG", BOB);
+    expect(again.image.id).toBe(pending);
+    expect(await tile()).toMatchObject({ status: "uploaded", uploadFailed: false });
+
+    // A stale upload also stops blocking the immediate purge after a mark.
+    const other = new Uint8Array([...otherJpeg(), 9]);
+    const stale = await register(other, "stale-pending-2");
+    await env.DB.prepare("UPDATE images SET created_at = ? WHERE id = ?").bind(new Date(Date.now() - 25 * 3600_000).toISOString(), stale).run();
+    await del(a, ALICE);
+    expect((await row(a)).deleted_at).not.toBeNull(); // The finished upload is unprocessed.
+    await markAs(pending, ALICE);
+    expect(await row(a)).toBeNull();
+    // It can be discarded like any incomplete upload.
+    expect((await json(await del(stale, BOB))).body).toEqual({ deleted: stale });
+
+    // A batch whose only remaining photo is a failed upload keeps its trash, like an empty one.
+    const lone = await newBatch("Lone stale", ALICE);
+    const x = (await uploadFile(lone, plainJpeg(), "stale-lone-x", "X.JPG", ALICE)).image.id;
+    await markAs(x, ALICE);
+    const y = (
+      await json(
+        await call(
+          `/api/batches/${lone}/uploads`,
+          { method: "POST", body: JSON.stringify({ clientId: "stale-lone-y", filename: "Y.JPG", contentType: "image/jpeg", bytes: other.length, sha256: await sha256(other) }) },
+          ALICE,
+        ),
+      )
+    ).body.image.id;
+    await env.DB.prepare("UPDATE images SET created_at = ? WHERE id = ?").bind(new Date(Date.now() - 25 * 3600_000).toISOString(), y).run();
+    await del(x, ALICE);
+    const ctx3 = createExecutionContext();
+    await worker.scheduled(createScheduledController({ cron: "17 * * * *" }), env, ctx3);
+    await waitOnExecutionContext(ctx3);
+    expect((await row(x)).deleted_at).not.toBeNull();
+  });
+
   it("takes a photo out of the trash when it is selected again", async () => {
     const { batchId, c, grant } = await setup();
     await del(c, BOB);

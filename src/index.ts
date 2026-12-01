@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { agent } from "./agent";
 import { userEmail } from "./auth";
-import { api, clearEmptyBatches, deleteExpiredBatches, purgeExpiredTrash } from "./api";
+import { api, clearEmptyBatches, deleteExpiredBatches, purgeExpiredTrash, purgeTrashIfProcessed } from "./api";
 import type { AppEnv } from "./util";
 
 const app = new Hono<{ Bindings: AppEnv; Variables: { user: string } }>();
@@ -49,6 +49,12 @@ export default {
     ctx.waitUntil(
       purgeExpiredTrash(env).then((ids) => {
         if (ids.length) console.log(`trash: permanently deleted ${ids.length} photo(s)`, ids);
+      }),
+    );
+    // An incomplete upload that turned stale may no longer keep a processed batch's trash.
+    ctx.waitUntil(
+      purgeTrashIfProcessed(env, null).then((n) => {
+        if (n) console.log(`trash: purged ${n} photo(s) from processed batches`);
       }),
     );
     ctx.waitUntil(
