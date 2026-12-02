@@ -265,6 +265,38 @@ describe("agent links", () => {
     expect((await env.PHOTOS.list({ prefix: `originals/${batchId}/` })).objects).toHaveLength(0);
   });
 
+  it("serves a compact manifest whose URL templates work like the full manifest's URLs", async () => {
+    const batchId = await newBatch();
+    const a = (await uploadFile(batchId, jpegWithLocation(), "compact-client-a", "A.JPG")).image.id;
+    const b = (await uploadFile(batchId, plainJpeg(), "compact-client-b", "B.JPG")).image.id;
+    const grant = await newGrant(batchId);
+    const path = agentPath(grant.manifestUrl);
+    const full = (await json(await call(path))).body;
+    const compact = (await json(await call(`${path}?compact=1`))).body;
+    expect(compact.schema).toBe("photo-inbox.manifest.compact.v1");
+    expect(compact.access).toEqual(full.access);
+    expect(compact.images).toEqual([
+      { id: a, position: full.images[0].position, filename: "A.JPG", processed: null },
+      { id: b, position: full.images[1].position, filename: "B.JPG", processed: null },
+    ]);
+    const fill = (template: string, id: string) => template.replace("{id}", id);
+    expect(fill(compact.urls.image, b)).toBe(full.images[1].image.url);
+    expect(fill(compact.urls.processed, b)).toBe(full.images[1].processedUrl);
+    expect(compact.urls.original).toBeNull();
+    // The filled-in URLs work.
+    expect((await call(new URL(fill(compact.urls.image, b)).pathname)).headers.get("content-type")).toBe("image/jpeg");
+    expect((await call(new URL(fill(compact.urls.processed, b)).pathname, { method: "PUT" })).status).toBe(200);
+    const marked = (await json(await call(`${path}?compact=1`))).body.images[1].processed;
+    expect(marked.by).toBe(`agent:${grant.grant.id}`);
+
+    // A read-only link with originals.
+    const ro = await newGrant(batchId, { allowMarkProcessed: false, includeOriginals: true });
+    const roCompact = (await json(await call(`${agentPath(ro.manifestUrl)}?compact=1`))).body;
+    expect(roCompact.urls.processed).toBeNull();
+    const original = await call(new URL(fill(roCompact.urls.original, a)).pathname);
+    expect(new Uint8Array(await original.arrayBuffer())).toEqual(jpegWithLocation());
+  });
+
   it("rejects malformed and unknown tokens", async () => {
     expect((await call("/a/nope/manifest.json")).status).toBe(404);
     expect((await call(`/a/pi_${"A".repeat(43)}/manifest.json`)).status).toBe(404);
