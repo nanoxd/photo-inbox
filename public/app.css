@@ -311,6 +311,17 @@ nav [aria-current="page"] {
   object-fit: contain;
   margin: 18px 0;
 }
+form.note {
+  gap: 8px;
+  margin: 12px 0 16px;
+}
+form.note button {
+  justify-self: start;
+}
+.note-text {
+  white-space: pre-wrap;
+  margin-top: 2px;
+}
 .detail-actions {
   display: flex;
   flex-wrap: wrap;

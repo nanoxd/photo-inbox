@@ -12,10 +12,10 @@ import { type AppEnv, MAX_UPLOAD_BYTES, downloadDisposition, isLocalHost, newId,
  * - owner:  the user who created the batch. Full control.
  * - editor: a person the owner explicitly shared the batch with. Can list the
  *           batch, view previews, download originals (with GPS), rename it
- *           and edit its notes, upload, retry, delete and restore photos, set the
+ *           and edit its notes and photo notes, upload, retry, delete and restore photos, set the
  *           processed mark. Cannot delete the batch, share it, see members,
  *           or manage agent links.
- * - viewer: can read notes, live previews and processed marks, not originals or trash.
+ * - viewer: can read notes, photo notes, live previews and processed marks, not originals or trash.
  * - anyone else: the batch does not exist for them (404).
  */
 type Vars = { user: string };
@@ -82,6 +82,8 @@ export type ImageRow = {
   processed_at: string | null;
   processed_by: string | null;
   processed_skip_reason: string | null;
+  /** Optional context for whoever processes the photo; '' when none. */
+  note: string;
   deleted_at: string | null;
   deleted_by: string | null;
 };
@@ -243,7 +245,7 @@ export async function purgeExpiredTrash(env: AppEnv, now = nowIso()) {
 
 /**
  * Records activity on the batch: an upload, a delete or restore, a title or
- * notes edit (which sets updated_at itself), or a processed mark, by the owner,
+ * notes edit (which sets updated_at itself), a photo note edit, or a processed mark, by the owner,
  * a shared person or an agent link. Retention counts from it. Viewing, sharing
  * and agent link changes do not count.
  */
@@ -319,6 +321,7 @@ const publicImage = (row: ImageRow) => ({
   createdAt: row.created_at,
   uploadedAt: row.uploaded_at,
   processed: publicMark(row),
+  note: row.note,
   trashed: row.deleted_at ? { at: row.deleted_at, by: row.deleted_by, expiresAt: plusDays(row.deleted_at, TRASH_DAYS) } : null,
 });
 
@@ -612,6 +615,23 @@ api.post("/images/:id/restore", async (c) => {
   await purgeTrashIfProcessed(c.env, access.image.batch_id);
   const updated = await c.env.DB.prepare("SELECT * FROM images WHERE id = ?").bind(access.image.id).first<ImageRow>();
   return updated ? c.json({ image: publicImage(updated) }) : notFound(c);
+});
+
+/** Longest photo note, in characters (code points). */
+export const MAX_PHOTO_NOTE = 1000;
+
+/** Sets the photo's note, {"note": "..."}; an empty string clears it. Owners and editors. */
+api.patch("/images/:id", async (c) => {
+  const access = await imageAccess(c.env, c.req.param("id"), c.get("user"));
+  if (!access) return notFound(c);
+  if (access.role === "viewer") return readOnly(c);
+  const body = await c.req.json<{ note?: unknown }>().catch(() => null);
+  if (typeof body?.note !== "string") return c.json({ error: "invalid_note" }, 400);
+  // Cut by code point so an emoji at the limit is kept whole or dropped, never split.
+  const note = [...body.note.trim()].slice(0, MAX_PHOTO_NOTE).join("").trim();
+  await c.env.DB.prepare("UPDATE images SET note = ? WHERE id = ?").bind(note, access.image.id).run();
+  await touchBatch(c.env, access.image.batch_id);
+  return c.json({ image: publicImage({ ...access.image, note }) });
 });
 
 /** Location-stripped JPEG. Owners and editors. */

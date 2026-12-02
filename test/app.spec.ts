@@ -284,8 +284,8 @@ describe("agent links", () => {
     expect(compact.schema).toBe("photo-inbox.manifest.compact.v1");
     expect(compact.access).toEqual(full.access);
     expect(compact.images).toEqual([
-      { id: a, position: full.images[0].position, filename: "A.JPG", processed: null },
-      { id: b, position: full.images[1].position, filename: "B.JPG", processed: null },
+      { id: a, position: full.images[0].position, filename: "A.JPG", note: "", processed: null },
+      { id: b, position: full.images[1].position, filename: "B.JPG", note: "", processed: null },
     ]);
     const fill = (template: string, id: string) => template.replace("{id}", id);
     expect(fill(compact.urls.image, b)).toBe(full.images[1].image.url);
@@ -835,6 +835,50 @@ describe("processed mark", () => {
       expect((await call(`/api/images/${id}/processed`, { method: "PUT" }, ALICE)).status).toBe(200);
     }
     expect([await exists(c), await exists(e)]).toEqual([false, false]);
+  });
+});
+
+describe("photo note", () => {
+  const ALICE = "alice@fdp.io";
+  const BOB = "bob@fdp.io";
+  const VIC = "vic@fdp.io";
+  const setNote = (imageId: string, body: unknown, user?: string) =>
+    call(`/api/images/${imageId}`, { method: "PATCH", body: JSON.stringify(body) }, user);
+
+  it("is written by owners and editors and read by viewers and agents", async () => {
+    const batchId = await newBatch("Notes", ALICE);
+    await call(`/api/batches/${batchId}/members`, { method: "POST", body: JSON.stringify({ email: BOB }) }, ALICE);
+    await call(`/api/batches/${batchId}/members`, { method: "POST", body: JSON.stringify({ email: VIC, role: "viewer" }) }, ALICE);
+    const a = (await uploadFile(batchId, plainJpeg(), "note-client-a", "image.jpg", ALICE)).image.id;
+    const b = (await uploadFile(batchId, otherJpeg(), "note-client-b", "image.jpg", ALICE)).image.id;
+    await env.DB.prepare("UPDATE batches SET updated_at = ? WHERE id = ?").bind("2026-01-01T00:00:00.000Z", batchId).run();
+
+    const set = await json(await setNote(a, { note: "  The left one is the gift.  " }, BOB));
+    expect(set.status).toBe(200);
+    expect(set.body.image.note).toBe("The left one is the gift.");
+    // Writing a note is activity on the batch.
+    const batch = (await json(await call(`/api/batches/${batchId}`, {}, ALICE))).body;
+    expect(batch.batch.updatedAt > "2026-01-01T00:00:00.000Z").toBe(true);
+
+    expect((await setNote(a, { note: "mine now" }, VIC)).status).toBe(403);
+    expect((await setNote(a, { note: "mine now" }, "carol@fdp.io")).status).toBe(404);
+    expect((await setNote(a, { note: 5 }, ALICE)).status).toBe(400);
+    expect((await setNote(a, {}, ALICE)).status).toBe(400);
+    const viewer = (await json(await call(`/api/batches/${batchId}`, {}, VIC))).body;
+    expect(viewer.images.map((i: any) => [i.id, i.note])).toEqual([[a, "The left one is the gift."], [b, ""]]);
+
+    const grant = await newGrant(batchId, { allowMarkProcessed: false }, ALICE);
+    const notesIn = async (query: string) =>
+      (await json(await call(`${agentPath(grant.manifestUrl)}${query}`))).body.images.map((i: any) => [i.id, i.note]);
+    expect(await notesIn("")).toEqual([[a, "The left one is the gift."], [b, ""]]);
+    expect(await notesIn("?compact=1")).toEqual([[a, "The left one is the gift."], [b, ""]]);
+    expect(grant.instructions).toContain("A photo's note, when not empty, is their context for that one photo");
+
+    // Long notes are cut at a whole character; an empty string clears the note.
+    const long = await json(await setNote(b, { note: "x".repeat(999) + "😀😀" }, ALICE));
+    expect(long.body.image.note).toBe("x".repeat(999) + "😀");
+    expect((await json(await setNote(a, { note: "" }, ALICE))).body.image.note).toBe("");
+    expect(await notesIn("")).toEqual([[a, ""], [b, "x".repeat(999) + "😀"]]);
   });
 });
 
