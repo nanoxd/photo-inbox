@@ -36,6 +36,8 @@ let filter = "All";
 let page = "photos";
 let photoId = null;
 let undoId = null;
+/** Unsaved photo notes by image id, so a redraw does not lose them. */
+const noteDrafts = new Map();
 const markText = (mark) => (mark.outcome === "skipped" ? "↷ Skipped" : "✓ Processed");
 const roleName = { owner: "Owner", editor: "Can edit", viewer: "Can view" };
 const shortDate = (iso) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
@@ -232,6 +234,8 @@ function renderImages(grants) {
     return;
   }
   const detail = $("#photo-detail");
+  // A reload (an upload finishing, say) redraws this screen; keep the note being typed and its cursor.
+  const typing = document.activeElement?.id === "photo-note" && [document.activeElement.selectionStart, document.activeElement.selectionEnd];
   detail.replaceChildren(
     el("h1", { textContent: img.filename }),
     preview(img.id, "hero"),
@@ -243,6 +247,42 @@ function renderImages(grants) {
     const marker = by.startsWith("agent:") ? grants?.find((g) => g.id === by.slice(6))?.label || by : by;
     if (img.processed.reason) detail.append(el("p", { textContent: `Reason: ${img.processed.reason}` }));
     detail.append(el("p", { className: "meta", textContent: `Marked by ${marker} · ${fmtDate(img.processed.at)}` }));
+  }
+  if (currentRole === "viewer") {
+    if (img.note) detail.append(el("small", { textContent: "Note" }), el("p", { className: "note-text", textContent: img.note }));
+  } else {
+    const input = el("textarea", {
+      id: "photo-note",
+      rows: 2,
+      maxLength: 1000,
+      placeholder: "Context for whoever processes this photo",
+      value: noteDrafts.get(img.id) ?? img.note,
+    });
+    const save = el("button", { textContent: "Save note", hidden: input.value.trim() === img.note });
+    input.oninput = () => {
+      noteDrafts.set(img.id, input.value);
+      save.hidden = input.value.trim() === img.note;
+    };
+    detail.append(
+      el(
+        "form",
+        {
+          className: "note",
+          onsubmit: async (e) => {
+            e.preventDefault();
+            await api(`/images/${img.id}`, { method: "PATCH", body: JSON.stringify({ note: input.value }) });
+            noteDrafts.delete(img.id);
+            await loadBatch();
+          },
+        },
+        el("label", {}, "Note (optional)", input),
+        save,
+      ),
+    );
+    if (typing) {
+      input.focus({ preventScroll: true });
+      input.setSelectionRange(...typing);
+    }
   }
   if (currentRole !== "viewer")
     detail.append(

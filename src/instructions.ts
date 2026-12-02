@@ -12,7 +12,7 @@ export function agentInstructions(manifestUrl: string, access: { canMarkProcesse
     `This link expires at ${access.expiresAt}. It ${access.canMarkProcessed ? "can read the batch and mark photos processed" : "is read-only"}; it cannot upload, delete or move photos.`,
     "",
     "How to work through the batch:",
-    "1. GET the manifest. batch.notes says what the people on the batch want done. images lists the photos in upload order; key on images[].id.",
+    "1. GET the manifest. batch.notes says what the people on the batch want done. images lists the photos in upload order; key on images[].id. A photo's note, when not empty, is their context for that one photo; follow it along with batch.notes.",
     "2. Skip photos whose processed is not null: someone already handled them. For a large batch, GET the manifest with ?processed=false&limit=50 and follow next until it is null.",
     "3. For each remaining photo, GET image.url: a JPEG up to 2048px with location metadata removed. Name saved files by id, not filename.",
     access.includeOriginals

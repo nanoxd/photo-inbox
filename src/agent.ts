@@ -146,6 +146,7 @@ agent.get("/:token/manifest.json", async (c) => {
         id: img.id,
         position: img.position,
         filename: img.filename,
+        note: img.note,
         processed: publicMark(img),
       })),
       notes: [
@@ -168,6 +169,8 @@ agent.get("/:token/manifest.json", async (c) => {
       position: img.position,
       filename: img.filename,
       uploadedAt: img.uploaded_at,
+      // Context from the people on the batch for this one photo; "" when none.
+      note: img.note,
       // null until someone (a person or an agent link) marks the photo processed.
       processed: publicMark(img),
       // PUT to mark processed, DELETE to clear. Present only when this link may do so.

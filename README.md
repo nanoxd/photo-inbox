@@ -25,7 +25,7 @@ Signing in through Access only proves who you are. The Access policy is the sign
 | Upload photos, retry or discard incomplete uploads, move photos to the trash and restore them | ✓ | ✓ | 404 |
 | Mark photos processed, or clear the mark | ✓ | ✓ | 404 |
 | Download originals (keep GPS location) | ✓ | ✓ | 404 |
-| Rename the batch, edit its notes | ✓ | ✓ | 404 |
+| Rename the batch, edit its notes and photo notes | ✓ | ✓ | 404 |
 | Delete the batch | ✓ | 403 | 404 |
 | Set how long their own batches are kept (Settings) | ✓ (applies to batches they own) | — | — |
 | Share with or unshare people, see who it is shared with | ✓ | 403 | 404 |
@@ -33,7 +33,7 @@ Signing in through Access only proves who you are. The Access policy is the sign
 | Remove themselves from a shared batch | — | ✓ | 404 |
 
 * New batches are private. The owner shares a batch by entering a person's email address, and that person sees it after signing in with the same address (compared case-insensitively). Removing them takes effect on their next request.
-* New shares default to **Can edit** in the form and API. Existing shared people keep edit access. The owner can explicitly choose **Can view** for previews, notes, and processing status only. Viewers cannot access originals, uploads, trash, or management controls, and can remove themselves from a batch.
+* New shares default to **Can edit** in the form and API. Existing shared people keep edit access. The owner can explicitly choose **Can view** for previews, batch and photo notes, and processing status only. Viewers cannot access originals, uploads, trash, or management controls, and can remove themselves from a batch.
 * Editors can remove any photo in the batch, including the owner's. Removed photos go to the batch's trash (see below).
 * Access service tokens carry no email, so they cannot use the app.
 * Agent links are separate, explicit grants on one batch and do not depend on membership (see below).
@@ -46,13 +46,17 @@ Each photo has an optional processed mark (`processed: { at, by, outcome, reason
 * People on the batch: the **Mark processed** / **Skip…** / **Unmark** buttons on each photo (`PUT` / `DELETE /api/images/:id/processed`).
 * Agents: through an agent link that allows it. **Let the agent mark photos processed** is ticked by default when creating a link (the API's `allowMarkProcessed` defaults to `true`); untick it, or send `false`, for a read-only link. A link that allows it has `access.canMarkProcessed: true` and a `processedUrl` per image; `PUT` marks, `DELETE` clears. That is the link's only write. Read-only links get `403` for it.
 
+### Photo notes
+
+Each photo has an optional note (`note`, `""` when none, up to 1000 characters) for context that helps whoever processes it, such as "the left one is the gift". The batch notes stay for context about the whole batch. Owners and editors write it on the photo's screen (`PATCH /api/images/:id` with `{"note": "…"}`; an empty string clears it); viewers and agent links read it. The note is never required, so taking a batch of photos quickly is not slowed down. Agents get it as `note` on each photo in both manifest forms, and the agent instructions tell them to follow it.
+
 ### Automatic deletion (retention)
 
 Each user can set, under **Settings**, how long the batches they own are kept: never (the default), or a number of days after the batch's last activity (the presets are 7, 30, 90 and 365; the API accepts 1 to 3650 via `PUT /api/settings` with `{"retentionDays": 30}` or `null`). The setting applies to all of that user's batches, existing and new, so shortening it can make older batches due at once; the UI says how many before saving. Batches shared with you follow their owner's setting.
 
 Every batch shows its deletion date (`deletesAt` in the API) to the owner and the people it is shared with. An hourly cron trigger permanently deletes batches past their date, with all their photos, stored files, shares and agent links, so a batch can outlive its date by up to an hour. There is no warning beyond the date shown on the batch.
 
-Activity is any change to the batch or its photos by the owner, a shared person or an agent link: an upload, a delete or restore, a title or notes edit, or setting or clearing a processed mark. Viewing the batch, sharing it and managing agent links do not count. Each activity moves the deletion date forward. The time of the last activity is the batch's `updatedAt`; migration `0007_activity_from_marks.sql` moved it forward to the latest processed mark for batches that existed before marks counted, so existing batches start from their latest change, or creation.
+Activity is any change to the batch or its photos by the owner, a shared person or an agent link: an upload, a delete or restore, a title, notes or photo note edit, or setting or clearing a processed mark. Viewing the batch, sharing it and managing agent links do not count. Each activity moves the deletion date forward. The time of the last activity is the batch's `updatedAt`; migration `0007_activity_from_marks.sql` moved it forward to the latest processed mark for batches that existed before marks counted, so existing batches start from their latest change, or creation.
 
 ### Empty batches
 
@@ -95,6 +99,7 @@ Creating a link returns `https://<host>/a/<token>/manifest.json` exactly once. O
       "position": 1,
       "filename": "IMG_0001.HEIC",
       "uploadedAt": "…",
+      "note": "",               // context from people on the batch for this photo, "" when none
       "processed": null,        // or { "at": "…", "by": "bob@fdp.io" | "agent:grt_…", "outcome": "done" | "skipped", "reason": null | "…" }
       "processedUrl": "https://<host>/a/<token>/images/img_…/processed", // null on read-only links
       "original": { "contentType": "image/heic", "bytes": 2481234, "sha256": "…", "url": null },
@@ -110,11 +115,11 @@ Creating a link returns `https://<host>/a/<token>/manifest.json` exactly once. O
 
 For large batches, the manifest takes optional query parameters so an agent can fetch only what it still needs: `processed=false` (or `true`), `limit` (1 to 500), and `after=<position>`, and they combine with `compact=1`. With `limit`, follow `next` until it is `null`; `after` is only valid within that one pass. To resume later, fetch `?processed=false` again without `after`, and do the same when `next` is `null` but `counts.unprocessed` is above 0: an upload that completes late or a photo restored from the trash can land behind the cursor, and positions can be reused. Stop once a pass lists no photo the agent has not already handled, since a read-only link, or photos the agent leaves unmarked, keep `counts.unprocessed` above 0. `index` is always the photo's place among all live photos and shifts when photos are removed, so agents should key on `id`.
 
-Add `?compact=1` for a manifest small enough to read into a model's context: each photo lists only `id`, `position`, `filename` and `processed`, and the URLs are given once as templates (`urls.image`, `urls.original`, `urls.processed`) in which the agent replaces `{id}`. A null template means the link does not allow it. With 300 photos the compact form is 32 KB instead of 204 KB while nothing is marked, and 56 KB instead of 227 KB once everything is.
+Add `?compact=1` for a manifest small enough to read into a model's context: each photo lists only `id`, `position`, `filename`, `note` and `processed`, and the URLs are given once as templates (`urls.image`, `urls.original`, `urls.processed`) in which the agent replaces `{id}`. A null template means the link does not allow it. With 300 photos and no photo notes, the compact form is 35 KB instead of 207 KB while nothing is marked, and 59 KB instead of 230 KB once everything is.
 
 Errors an agent should handle: `410 link_expired` / `link_revoked` (the message says marks already set are kept; the owner can extend an expired link, which keeps its URLs, or create a new one), `410 photo_removed` for a photo moved to the trash after the manifest was fetched, or `404` once it is permanently deleted (skip it), and for a JPEG that cannot be made, `422` with `retryable: false` (a missing or oversized original) or `502` with `retryable: true` (a conversion error that may pass on a later try; retry a few times, then skip it).
 
-Creating a link also returns `instructions`, plain text that tells an agent what the link allows and how to work through the batch: read the notes, skip photos already marked, download each JPEG, mark it, and what to do on 410. The UI's **Copy agent instructions** button copies it. The same text is served at the link's root, `https://<host>/a/<token>/`, so an agent given only the link can read how to use it.
+Creating a link also returns `instructions`, plain text that tells an agent what the link allows and how to work through the batch: read the batch and photo notes, skip photos already marked, download each JPEG, mark it, and what to do on 410. The UI's **Copy agent instructions** button copies it. The same text is served at the link's root, `https://<host>/a/<token>/`, so an agent given only the link can read how to use it.
 
 Originals keep all camera metadata, including GPS location. They are served only when the link was created with **Include originals**.
 
