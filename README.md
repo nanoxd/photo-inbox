@@ -40,9 +40,10 @@ Signing in through Access only proves who you are. The Access policy is the sign
 
 ### Processed mark
 
-Each photo has an optional processed mark (`processed: { at, by }` or `null`), so a person or an agent working through a batch item by item can track where it is. `by` is the person's email, or `agent:<link id>` for an agent link. Setting it again keeps the first time and marker, so retries are safe. Viewers can see the mark; owners, editors, and agent links allowed to mark can change it.
+Each photo has an optional processed mark (`processed: { at, by, outcome, reason }` or `null`), so a person or an agent working through a batch item by item can track where it is. `by` is the person's email, or `agent:<link id>` for an agent link. Setting it again keeps the first time and marker, so retries are safe. Viewers can see the mark; owners, editors, and agent links allowed to mark can change it.
 
-* People on the batch: the **Mark processed** / **Unmark** button on each photo (`PUT` / `DELETE /api/images/:id/processed`).
+* A mark is either `outcome: "done"` or `outcome: "skipped"` with a `reason` (up to 500 characters), for a photo that could not be processed, such as one too blurry to read. Send `PUT` with the body `{"outcome": "skipped", "reason": "…"}` to skip; no body marks it done. Skipped photos count as handled (in the processed counts and filters) and show their reason to people on the batch, but they do not empty the trash: only done marks do. Clearing the mark clears the reason.
+* People on the batch: the **Mark processed** / **Skip…** / **Unmark** buttons on each photo (`PUT` / `DELETE /api/images/:id/processed`).
 * Agents: through an agent link that allows it. **Let the agent mark photos processed** is ticked by default when creating a link (the API's `allowMarkProcessed` defaults to `true`); untick it, or send `false`, for a read-only link. A link that allows it has `access.canMarkProcessed: true` and a `processedUrl` per image; `PUT` marks, `DELETE` clears. That is the link's only write. Read-only links get `403` for it.
 
 ### Automatic deletion (retention)
@@ -61,7 +62,7 @@ A batch with no photos outside the trash (an incomplete upload counts as a photo
 
 Deleting an uploaded photo moves it to the batch’s **Trash**. It disappears from viewers’ previews and agent manifests and cannot be marked. Owners and editors can **Restore** it (`POST /api/images/:id/restore`). Selecting the same photo again also restores it.
 
-The trash empties itself: as soon as at least one photo remains and every remaining photo is uploaded and marked processed, the trashed photos and their stored files (original and JPEG) are permanently deleted. Otherwise each trashed photo is permanently deleted, with its stored files, 14 days after it was trashed, even if the batch is not processed; the hourly scheduled job does this, so it can happen up to an hour later. Each trashed photo shows when it will be deleted, and restoring it stops the clock. An incomplete upload counts as unprocessed for 24 hours; after that it shows as **failed** and no longer keeps the trash, the same as a discarded upload (the hourly job purges trash that only a stale upload was holding). Its tile stays, so the photo can be selected again to finish it, or discarded. A batch whose photos are all in the trash keeps them. Clearing a mark afterwards does not bring purged photos back. Incomplete uploads are discarded immediately instead of going to the trash. Deleting the whole batch (owner only) still removes everything at once.
+The trash empties itself: as soon as at least one photo remains and every remaining photo is uploaded and marked processed as done (a skipped photo keeps the trash), the trashed photos and their stored files (original and JPEG) are permanently deleted. Otherwise each trashed photo is permanently deleted, with its stored files, 14 days after it was trashed, even if the batch is not processed; the hourly scheduled job does this, so it can happen up to an hour later. Each trashed photo shows when it will be deleted, and restoring it stops the clock. An incomplete upload counts as unprocessed for 24 hours; after that it shows as **failed** and no longer keeps the trash, the same as a discarded upload (the hourly job purges trash that only a stale upload was holding). Its tile stays, so the photo can be selected again to finish it, or discarded. A batch whose photos are all in the trash keeps them. Clearing a mark afterwards does not bring purged photos back. Incomplete uploads are discarded immediately instead of going to the trash. Deleting the whole batch (owner only) still removes everything at once.
 
 ### Upload flow
 
@@ -94,7 +95,7 @@ Creating a link returns `https://<host>/a/<token>/manifest.json` exactly once. O
       "position": 1,
       "filename": "IMG_0001.HEIC",
       "uploadedAt": "…",
-      "processed": null,        // or { "at": "…", "by": "bob@fdp.io" | "agent:grt_…" }
+      "processed": null,        // or { "at": "…", "by": "bob@fdp.io" | "agent:grt_…", "outcome": "done" | "skipped", "reason": null | "…" }
       "processedUrl": "https://<host>/a/<token>/images/img_…/processed", // null on read-only links
       "original": { "contentType": "image/heic", "bytes": 2481234, "sha256": "…", "url": null },
       "image": {                // agent-friendly JPEG, location metadata removed

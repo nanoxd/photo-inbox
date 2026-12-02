@@ -2,7 +2,7 @@ import { createExecutionContext, createScheduledController, waitOnExecutionConte
 import { env, exports } from "cloudflare:workers";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearEmptyBatches, deleteExpiredBatches, purgeExpiredTrash } from "../src/api";
+import { clearEmptyBatches, deleteExpiredBatches, purgeExpiredTrash, purgeTrashIfProcessed } from "../src/api";
 import { stripJpegMetadata } from "../src/derivative";
 import worker from "../src/index";
 import { containsText, jpegWithLocation, otherJpeg, plainJpeg, sha256 } from "./fixtures";
@@ -374,6 +374,7 @@ describe("agent links", () => {
     expect(text).toContain("extend the link");
     expect(text).toContain("?processed=false&limit=50 and follow next");
     expect(text).toContain("GET the manifest with ?processed=false again (no after)");
+    expect(text).toContain('{"outcome":"skipped","reason":"..."}');
 
     const bare = await call(root(marker).slice(0, -1), { redirect: "manual" });
     expect([bare.status, bare.headers.get("location")]).toEqual([301, root(marker)]);
@@ -707,6 +708,73 @@ describe("processed mark", () => {
     await call(`/api/grants/${marker.grant.id}`, { method: "DELETE" }, ALICE);
     expect((await call(url, { method: "PUT" })).status).toBe(410);
     expect(await processedIn(readOnly.manifestUrl)).toEqual({ [a]: null, [b]: null });
+  });
+
+  it("records a skip with its reason, which counts as handled", async () => {
+    const { batchId, a, b } = await setup();
+    const grant = await newGrant(batchId, {}, ALICE);
+    const base = agentPath(grant.manifestUrl).replace("/manifest.json", "");
+    const put = (id: string, body?: unknown) => call(`${base}/images/${id}/processed`, { method: "PUT", ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+
+    for (const bad of [{ outcome: "skipped" }, { outcome: "skipped", reason: "  " }, { outcome: "later" }]) {
+      expect(await json(await put(a, bad))).toMatchObject({ status: 400 });
+    }
+    for (const raw of ["{", "null", "[]", "5", '"skipped"', JSON.stringify({ outcome: "skipped", reason: "x".repeat(20_000) })]) {
+      expect((await call(`${base}/images/${a}/processed`, { method: "PUT", body: raw })).status).toBe(400);
+      expect((await call(`/api/images/${a}/processed`, { method: "PUT", body: raw }, ALICE)).status).toBe(400);
+    }
+    // A long reason is cut at 500 characters without splitting an emoji.
+    const long = await json(await put(b, { outcome: "skipped", reason: "a".repeat(499) + "😀😀" }));
+    expect(long.body.processed.reason).toBe("a".repeat(499) + "😀");
+    await call(`${base}/images/${b}/processed`, { method: "DELETE" });
+    expect(await processedIn(grant.manifestUrl)).toEqual({ [a]: null, [b]: null });
+
+    const skipped = await json(await put(a, { outcome: "skipped", reason: "Blurry, can't read the label" }));
+    expect(skipped.body.processed).toMatchObject({ by: `agent:${grant.grant.id}`, outcome: "skipped", reason: "Blurry, can't read the label" });
+    // The compact manifest shows the same mark.
+    const compact = (await json(await call(`${agentPath(grant.manifestUrl)}?compact=1`))).body;
+    expect(compact.images.find((i: any) => i.id === a).processed).toEqual(skipped.body.processed);
+    // A later done mark (a retry, or someone else) keeps the first mark whole.
+    expect((await json(await put(a))).body.processed).toEqual(skipped.body.processed);
+    // People on the batch see the skip and its reason, and can skip too.
+    const view = (await json(await call(`/api/batches/${batchId}`, {}, BOB))).body;
+    expect(view.images.find((i: any) => i.id === a).processed).toEqual(skipped.body.processed);
+    const done = await json(await mark(b, "PUT", BOB));
+    expect(done.body.image.processed).toMatchObject({ by: BOB, outcome: "done", reason: null });
+
+    // Clearing a skip clears its reason, so the photo can be marked done afterwards.
+    await call(`${base}/images/${a}/processed`, { method: "DELETE" });
+    expect((await json(await put(a))).body.processed).toMatchObject({ outcome: "done", reason: null });
+
+    // A skip is handled, but only done marks empty the trash (nanoxd's call), so an agent
+    // that skips photos it could not handle never permanently deletes anything.
+    const exists = async (id: string) => (await env.DB.prepare("SELECT 1 FROM images WHERE id = ?").bind(id).first()) !== null;
+    const skipAs = (id: string, reason: string) =>
+      call(`/api/images/${id}/processed`, { method: "PUT", body: JSON.stringify({ outcome: "skipped", reason }) }, ALICE);
+    const c = (await uploadFile(batchId, jpegWithLocation(), "skip-client-c", "C.JPG", ALICE)).image.id;
+    const d = (await uploadFile(batchId, Uint8Array.from([...plainJpeg(), 9]), "skip-client-d", "D.JPG", ALICE)).image.id;
+    const e = (await uploadFile(batchId, Uint8Array.from([...plainJpeg(), 10]), "skip-client-e", "E.JPG", ALICE)).image.id;
+    await call(`/api/images/${c}`, { method: "DELETE" }, ALICE);
+    // a and b are done; skipping d leaves e unmarked: the trash stays.
+    expect((await json(await skipAs(d, "Duplicate"))).body.image.processed).toMatchObject({ outcome: "skipped", reason: "Duplicate" });
+    // One skipped, the rest done: still kept. Trashing the last unmarked photo does not purge either.
+    await call(`/api/images/${e}`, { method: "DELETE" }, ALICE);
+    expect([await exists(c), await exists(e)]).toEqual([true, true]);
+    // Every live photo skipped: kept.
+    for (const id of [a, b]) {
+      await call(`/api/images/${id}/processed`, { method: "DELETE" }, ALICE);
+      await skipAs(id, "Download failed");
+    }
+    expect(await processedIn(grant.manifestUrl)).toEqual({ [a]: `alice@fdp.io`, [b]: `alice@fdp.io`, [d]: `alice@fdp.io` });
+    // The hourly job keeps it too.
+    await purgeTrashIfProcessed(env, null);
+    expect([await exists(c), await exists(e)]).toEqual([true, true]);
+    // Clearing the skips and marking every photo done empties the trash.
+    for (const id of [a, b, d]) {
+      await call(`/api/images/${id}/processed`, { method: "DELETE" }, ALICE);
+      expect((await call(`/api/images/${id}/processed`, { method: "PUT" }, ALICE)).status).toBe(200);
+    }
+    expect([await exists(c), await exists(e)]).toEqual([false, false]);
   });
 });
 

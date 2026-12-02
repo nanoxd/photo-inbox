@@ -19,7 +19,7 @@ export function agentInstructions(manifestUrl: string, access: { canMarkProcesse
       ? "   original.url has the unchanged original, including GPS location."
       : "   Originals are not shared with this link.",
     access.canMarkProcessed
-      ? "4. After finishing a photo, PUT its processedUrl (no body). Retries are safe. DELETE it to undo. To resume after a restart, GET the manifest with ?processed=false again (no after); stop once it lists no photo you have not already handled."
+      ? "4. After finishing a photo, PUT its processedUrl (no body). If you cannot process a photo, PUT the same URL with the JSON body {\"outcome\":\"skipped\",\"reason\":\"...\"} instead, so people see why. Retries are safe. DELETE it to undo. To resume after a restart, GET the manifest with ?processed=false again (no after); stop once it lists no photo you have not already handled."
       : "4. This link cannot mark photos processed; keep track of finished ids yourself.",
     "",
     "Errors:",

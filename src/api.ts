@@ -81,6 +81,7 @@ export type ImageRow = {
   uploaded_at: string | null;
   processed_at: string | null;
   processed_by: string | null;
+  processed_skip_reason: string | null;
   deleted_at: string | null;
   deleted_by: string | null;
 };
@@ -129,25 +130,56 @@ async function imageAccess(env: AppEnv, imageId: string, user: string) {
 /**
  * Sets (by = who) or clears (by = null) the processed mark on a live uploaded
  * photo in the batch. Setting is idempotent: a retry keeps the first time and
- * marker, and may complete the batch, which empties its trash.
+ * marker. A done mark may complete the batch, which empties its trash; a skip never does.
  * Returns the updated row, or null when the photo is not live in the batch.
  */
-export async function setProcessed(env: AppEnv, batchId: string, imageId: string, by: string | null) {
+export async function setProcessed(env: AppEnv, batchId: string, imageId: string, by: string | null, skipReason: string | null = null) {
   const live = "id = ? AND batch_id = ? AND status = 'uploaded' AND deleted_at IS NULL";
+  // An existing mark is kept whole: a retry, or a skip after a done mark, changes nothing.
   const update =
     by === null
-      ? env.DB.prepare(`UPDATE images SET processed_at = NULL, processed_by = NULL WHERE ${live}`).bind(imageId, batchId)
-      : env.DB.prepare(`UPDATE images SET processed_at = COALESCE(processed_at, ?), processed_by = COALESCE(processed_by, ?) WHERE ${live}`).bind(
-          nowIso(),
-          by,
-          imageId,
-          batchId,
-        );
+      ? env.DB.prepare(`UPDATE images SET processed_at = NULL, processed_by = NULL, processed_skip_reason = NULL WHERE ${live}`).bind(imageId, batchId)
+      : env.DB.prepare(
+          `UPDATE images SET processed_at = COALESCE(processed_at, ?), processed_by = COALESCE(processed_by, ?),
+             processed_skip_reason = CASE WHEN processed_at IS NULL THEN ? ELSE processed_skip_reason END WHERE ${live}`,
+        ).bind(nowIso(), by, skipReason, imageId, batchId);
   if (!(await update.run()).meta.changes) return null;
   await touchBatch(env, batchId);
   if (by !== null) await purgeTrashIfProcessed(env, batchId);
   return env.DB.prepare("SELECT * FROM images WHERE id = ?").bind(imageId).first<ImageRow>();
 }
+
+/** The processed mark as the API and manifest show it, or null. */
+export const publicMark = (row: ImageRow) =>
+  row.processed_at
+    ? { at: row.processed_at, by: row.processed_by, outcome: row.processed_skip_reason === null ? "done" : "skipped", reason: row.processed_skip_reason }
+    : null;
+
+/**
+ * Reads an optional PUT body for the processed mark: none or {"outcome":"done"}
+ * marks it done; {"outcome":"skipped","reason":"..."} records a skip, reason required.
+ */
+export async function markRequest(req: Request): Promise<{ skipReason: string | null } | { error: string }> {
+  // A reason is at most 500 characters, so a larger body is never valid; stop reading there.
+  if (Number(req.headers.get("content-length") ?? 0) > MAX_MARK_BODY) return { error: "body_too_large" };
+  const raw = await req.text();
+  if (raw.length > MAX_MARK_BODY) return { error: "body_too_large" };
+  if (!raw.trim()) return { skipReason: null };
+  let body: unknown;
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    return { error: "invalid_json" };
+  }
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return { error: "invalid_json" };
+  const { outcome, reason } = body as { outcome?: unknown; reason?: unknown };
+  if (outcome === undefined || outcome === "done") return { skipReason: null };
+  if (outcome !== "skipped") return { error: "invalid_outcome" };
+  // Cut by code point so an emoji at the limit is kept whole or dropped, never split.
+  const text = typeof reason === "string" ? [...reason.trim()].slice(0, 500).join("").trim() : "";
+  return text ? { skipReason: text } : { error: "reason_required" };
+}
+const MAX_MARK_BODY = 16 * 1024;
 
 /** An upload still incomplete this long after it was registered counts as failed. */
 export const STALE_UPLOAD_HOURS = 24;
@@ -156,9 +188,11 @@ const staleBefore = (now: string) => new Date(Date.parse(now) - STALE_UPLOAD_HOU
 /**
  * Permanently deletes a batch's trashed photos, rows and stored files, once at
  * least one live uploaded photo remains and every live uploaded photo is marked
- * processed. An incomplete upload keeps the trash until it is STALE_UPLOAD_HOURS
- * old; then it counts as failed and is ignored, like a discarded one. A batch
- * with no live uploaded photo keeps the trash. With batchId null, checks every
+ * done. A skipped photo keeps the trash like an unmarked one, so an agent that
+ * skips photos it could not handle never empties the trash. An incomplete
+ * upload keeps the trash until it is STALE_UPLOAD_HOURS old; then it counts as
+ * failed and is ignored, like a discarded one. A batch with no live uploaded
+ * photo keeps the trash. With batchId null, checks every
  * batch (the hourly job, which catches uploads that became stale). The check
  * and the delete are one statement, so a concurrent unmark or upload either
  * lands first and keeps the trash, or lands after the purge.
@@ -168,7 +202,7 @@ export async function purgeTrashIfProcessed(env: AppEnv, batchId: string | null,
     `DELETE FROM images WHERE deleted_at IS NOT NULL AND (?1 IS NULL OR batch_id = ?1)
        AND EXISTS (SELECT 1 FROM images i WHERE i.batch_id = images.batch_id AND i.deleted_at IS NULL AND i.status = 'uploaded')
        AND NOT EXISTS (SELECT 1 FROM images i WHERE i.batch_id = images.batch_id AND i.deleted_at IS NULL
-         AND ((i.status = 'uploaded' AND i.processed_at IS NULL) OR (i.status = 'pending' AND i.created_at > ?2)))
+         AND ((i.status = 'uploaded' AND (i.processed_at IS NULL OR i.processed_skip_reason IS NOT NULL)) OR (i.status = 'pending' AND i.created_at > ?2)))
      RETURNING original_key, derivative_key`,
   )
     .bind(batchId, staleBefore(now))
@@ -276,7 +310,7 @@ const publicImage = (row: ImageRow) => ({
   derivativeError: row.derivative_error,
   createdAt: row.created_at,
   uploadedAt: row.uploaded_at,
-  processed: row.processed_at ? { at: row.processed_at, by: row.processed_by } : null,
+  processed: publicMark(row),
   trashed: row.deleted_at ? { at: row.deleted_at, by: row.deleted_by, expiresAt: plusDays(row.deleted_at, TRASH_DAYS) } : null,
 });
 
@@ -605,7 +639,9 @@ api.on(["PUT", "DELETE"], "/images/:id/processed", async (c) => {
   const access = await imageAccess(c.env, c.req.param("id"), c.get("user"));
   if (!access) return notFound(c);
   if (access.role === "viewer") return readOnly(c);
-  const updated = await setProcessed(c.env, access.image.batch_id, access.image.id, c.req.method === "PUT" ? c.get("user") : null);
+  const mark = c.req.method === "PUT" ? await markRequest(c.req.raw) : { skipReason: null };
+  if ("error" in mark) return c.json(mark, 400);
+  const updated = await setProcessed(c.env, access.image.batch_id, access.image.id, c.req.method === "PUT" ? c.get("user") : null, mark.skipReason);
   if (!updated) return c.json({ error: "not_uploaded" }, 409);
   return c.json({ image: publicImage(updated) });
 });

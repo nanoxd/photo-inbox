@@ -36,6 +36,7 @@ let filter = "All";
 let page = "photos";
 let photoId = null;
 let undoId = null;
+const markText = (mark) => (mark.outcome === "skipped" ? "↷ Skipped" : "✓ Processed");
 const roleName = { owner: "Owner", editor: "Can edit", viewer: "Can view" };
 const shortDate = (iso) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 const preview = (id, className = "") => el("img", { src: `/api/images/${id}/preview`, alt: "", className, loading: "lazy" });
@@ -216,7 +217,7 @@ function renderImages(grants) {
           "a",
           { href: batchUrl(`photo/${img.id}`) },
           preview(img.id),
-          img.processed ? el("span", { className: "badge", textContent: "✓ Processed" }) : null,
+          img.processed ? el("span", { className: "badge", textContent: markText(img.processed) }) : null,
           el("small", { textContent: img.filename }),
         ),
       ),
@@ -235,11 +236,12 @@ function renderImages(grants) {
     el("h1", { textContent: img.filename }),
     preview(img.id, "hero"),
     el("small", { textContent: "Processing" }),
-    el("strong", { textContent: img.processed ? "✓ Processed" : "Unprocessed" }),
+    el("strong", { textContent: img.processed ? markText(img.processed) : "Unprocessed" }),
   );
   if (img.processed) {
     const by = img.processed.by;
     const marker = by.startsWith("agent:") ? grants?.find((g) => g.id === by.slice(6))?.label || by : by;
+    if (img.processed.reason) detail.append(el("p", { textContent: `Reason: ${img.processed.reason}` }));
     detail.append(el("p", { className: "meta", textContent: `Marked by ${marker} · ${fmtDate(img.processed.at)}` }));
   }
   if (currentRole !== "viewer")
@@ -248,6 +250,7 @@ function renderImages(grants) {
         "div",
         { className: "detail-actions" },
         action(img.processed ? "Unmark processed" : "Mark processed", () => toggleProcessed(img), "primary"),
+        img.processed ? null : action("Skip…", () => skipImage(img)),
         action("Move to Trash", () => deleteImage(img), "danger"),
         el("a", { href: `/api/images/${img.id}/original`, textContent: "Download original (keeps GPS)" }),
       ),
@@ -315,11 +318,18 @@ async function toggleProcessed(img) {
   await loadBatch();
 }
 
+async function skipImage(img) {
+  const reason = prompt(`Why skip ${img.filename}? It will count as handled.`)?.trim();
+  if (!reason) return;
+  await api(`/images/${img.id}/processed`, { method: "PUT", body: JSON.stringify({ outcome: "skipped", reason }) });
+  await loadBatch();
+}
+
 async function deleteImage(img) {
   const message =
     img.status === "pending"
       ? `Discard the incomplete upload of ${img.filename}?`
-      : `Move ${img.filename} to the trash? You can restore it for 14 days, or until every remaining photo is processed.`;
+      : `Move ${img.filename} to the trash? You can restore it for 14 days, or until every remaining photo is marked done.`;
   if (!confirm(message)) return;
   await api(`/images/${img.id}`, { method: "DELETE" });
   if (img.status === "uploaded") undoId = img.id;
