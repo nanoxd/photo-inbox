@@ -73,7 +73,7 @@ The trash empties itself: as soon as at least one photo remains and every remain
 
 ### Agent links
 
-Creating a link returns `https://<host>/a/<token>/manifest.json` exactly once. Only a SHA-256 of the token is stored. Anyone holding the link can read that one batch until it expires (1 hour to 30 days) or is revoked. By default a link also lets the holder set and clear the processed mark (and nothing else); untick **Let the agent mark photos processed** when creating it for a fully read-only link. Every request re-checks the link in D1, so revoking it or deleting the batch takes effect immediately. Image bytes are streamed through the Worker, so R2 URLs are never handed out.
+Creating a link returns `https://<host>/a/<token>/manifest.json` exactly once. Only a SHA-256 of the token is stored. Anyone holding the link can read that one batch until it expires (1 hour to 30 days) or is revoked. By default a link also lets the holder set and clear the processed mark (and nothing else); untick **Let the agent mark photos processed** when creating it for a fully read-only link. Every request re-checks the link in D1, so revoking it or deleting the batch takes effect immediately. Image bytes are streamed through the Worker, so R2 URLs are never handed out. Downloads carry the photo's filename in `Content-Disposition`, and the manifest gives the size and SHA-256 of both the original and the JPEG, so an agent copying photos elsewhere can check each one.
 
 ```jsonc
 {
@@ -93,7 +93,8 @@ Creating a link returns `https://<host>/a/<token>/manifest.json` exactly once. O
       "original": { "contentType": "image/heic", "bytes": 2481234, "sha256": "…", "url": null },
       "image": {                // agent-friendly JPEG, location metadata removed
         "contentType": "image/jpeg", "maxEdge": 2048, "locationMetadata": "removed",
-        "status": "ready", "url": "https://<host>/a/<token>/images/img_….jpg"
+        "status": "ready", "bytes": 412345, "sha256": "…", // null until the JPEG exists
+        "url": "https://<host>/a/<token>/images/img_….jpg"
       }
     }
   ]

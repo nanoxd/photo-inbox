@@ -112,6 +112,9 @@ agent.get("/:token/manifest.json", async (c) => {
         locationMetadata: "removed",
         status: img.derivative_key ? "ready" : img.derivative_error ? "failed" : "generated_on_first_request",
         error: img.derivative_error,
+        // Known once the JPEG exists; sha256 is null for JPEGs made before checksums were recorded.
+        bytes: img.derivative_key ? img.derivative_bytes : null,
+        sha256: img.derivative_key ? img.derivative_sha256 : null,
         url: `${base}/images/${img.id}.jpg`,
       },
     })),
@@ -131,7 +134,9 @@ agent.get("/:token/images/:file{img_[0-9a-f]{32}\\.jpg}", async (c) => {
   if ("error" in result) return c.json(result, 502);
   const object = await c.env.PHOTOS.get(result.key);
   if (!object) return c.json({ error: "not_found" }, 404);
-  return new Response(object.body, { headers: { "Content-Type": "image/jpeg", "Content-Length": String(object.size) } });
+  return new Response(object.body, {
+    headers: { "Content-Type": "image/jpeg", "Content-Length": String(object.size), "Content-Disposition": inlineName(image.filename.replace(/\.[^.]*$/, "") + ".jpg") },
+  });
 });
 
 agent.get("/:token/images/:id/original", async (c) => {
@@ -141,7 +146,9 @@ agent.get("/:token/images/:id/original", async (c) => {
   if (!image) return c.json({ error: "not_found" }, 404);
   const object = await c.env.PHOTOS.get(image.original_key);
   if (!object) return c.json({ error: "not_found" }, 404);
-  return new Response(object.body, { headers: { "Content-Type": image.content_type, "Content-Length": String(object.size) } });
+  return new Response(object.body, {
+    headers: { "Content-Type": image.content_type, "Content-Length": String(object.size), "Content-Disposition": inlineName(image.filename) },
+  });
 });
 
 agent.on(["PUT", "DELETE"], "/:token/images/:id/processed", async (c) => {
@@ -153,6 +160,9 @@ agent.on(["PUT", "DELETE"], "/:token/images/:id/processed", async (c) => {
 });
 
 agent.all("*", (c) => c.json({ error: "not_found" }, 404, NO_STORE));
+
+/** Suggests the photo's own filename to clients that save the download. */
+const inlineName = (filename: string) => `inline; filename="${filename.replace(/[^\w.-]/g, "_")}"`;
 
 function batchImage(env: AppEnv, grant: Grant, imageId: string) {
   return env.DB.prepare("SELECT * FROM images WHERE id = ? AND batch_id = ? AND status = 'uploaded' AND deleted_at IS NULL").bind(imageId, grant.batch_id).first<ImageRow>();
