@@ -106,6 +106,28 @@ describe("owner authorization", () => {
     expect(ok).toEqual({ status: 200, body: { email: "owner@fdp.io" } });
   });
 
+  it("redirects workers.dev to the app's domain, except agent links", async () => {
+    const OLD = "https://photo-inbox.someone.workers.dev";
+    const page = await call("/batches/x?tab=photos", { redirect: "manual" }, undefined, OLD);
+    expect([page.status, page.headers.get("location")]).toEqual([307, "https://pbox.lunarlabs.app/batches/x?tab=photos"]);
+    // Even a signed-in API write is redirected, not handled, so its method survives the redirect.
+    const before = await env.DB.prepare("SELECT COUNT(*) AS n FROM batches").first<{ n: number }>();
+    const post = await call("/api/batches", { method: "POST", body: JSON.stringify({ title: "x" }), redirect: "manual" }, "owner@fdp.io", OLD);
+    expect([post.status, post.headers.get("location")]).toEqual([307, "https://pbox.lunarlabs.app/api/batches"]);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM batches").first<{ n: number }>()).toEqual(before);
+
+    // A link handed out on workers.dev keeps working there, with URLs on the same host.
+    const batchId = await newBatch("Old link");
+    const a = await uploadFile(batchId, plainJpeg());
+    const path = agentPath((await newGrant(batchId)).manifestUrl);
+    const manifest = await json(await call(path, { redirect: "manual" }, undefined, OLD));
+    expect(manifest.status).toBe(200);
+    expect(manifest.body.images[0].image.url).toBe(`${OLD}${path.replace("manifest.json", "")}images/${a.image.id}.jpg`);
+    expect((await call(new URL(manifest.body.images[0].image.url).pathname, { redirect: "manual" }, undefined, OLD)).status).toBe(200);
+    const mark = await call(new URL(manifest.body.images[0].processedUrl).pathname, { method: "PUT", redirect: "manual" }, undefined, OLD);
+    expect(mark.status).toBe(200);
+  });
+
   it("serves the owner UI with security headers once authorized", async () => {
     const res = await call("/");
     expect(res.status).toBe(200);

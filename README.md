@@ -136,6 +136,7 @@ Originals keep all camera metadata, including GPS location. They are served only
 
 * **Users:** a Cloudflare Access application protects the hostname. The Worker independently verifies the `Cf-Access-Jwt-Assertion` (RS256, team issuer, application AUD) for `/` and `/api/*`. It fails closed when Access is not configured. The verified email is the user's identity; batch ownership and membership checks in D1 decide what they can see or do. (`ctx.access` is not used because Workers with static assets do not receive it.)
 * **Agents:** `/a/*` is bypassed in Access and authorized only by the link token.
+* **Hostnames:** the app lives at `APP_ORIGIN` (`https://pbox.lunarlabs.app`, set in `wrangler.jsonc`). On `*.workers.dev` the Worker serves only agent links and `/healthz`, so links handed out there keep working with their URLs unchanged; every other request gets a `307` to the same path on `APP_ORIGIN`, before any Access check in the Worker.
 * **Storage:** the bucket stays private. Presigned PUTs cover one key, expire after 15 minutes, and require the signed Content-Type. The R2 CORS policy only allows `PUT` from the app origin.
 * **Local dev:** `npm run dev` passes `DEV_OWNER_EMAIL`, which is honoured only for requests whose host is `localhost`. Never set it on the deployed Worker.
 * **Git:** photos, `.dev.vars`, real manifests, and account IDs stay out of the repo. The D1 database ID is injected at deploy time from a GitHub environment variable.
