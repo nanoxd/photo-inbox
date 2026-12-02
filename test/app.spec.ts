@@ -351,6 +351,40 @@ describe("agent links", () => {
     expect((await call(agentPath(g.manifestUrl))).status).toBe(410);
   });
 
+  it("hands the agent plain-text instructions that match what the link allows", async () => {
+    const batchId = await newBatch();
+    await uploadFile(batchId, plainJpeg(), "handoff-client");
+    const marker = await newGrant(batchId);
+    const readOnly = await newGrant(batchId, { allowMarkProcessed: false, includeOriginals: true });
+    const root = (g: any) => agentPath(g.manifestUrl).replace("manifest.json", "");
+
+    const res = await call(root(marker), {}, REMOTE);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
+    const text = await res.text();
+    // The page served at the link and the text returned at creation are the same.
+    expect(text).toBe(marker.instructions.replaceAll(LOCAL, REMOTE));
+    expect(text).toContain(`Manifest (JSON): ${REMOTE}${agentPath(marker.manifestUrl)}`);
+    expect(text).toContain("PUT its processedUrl");
+    expect(text).toContain("Originals are not shared");
+    // Per-photo errors are skipped; only link errors stop the run.
+    expect(text).toContain("410 photo_removed, or 404 for one photo");
+    expect(text).toContain("extend the link");
+
+    const bare = await call(root(marker).slice(0, -1), { redirect: "manual" });
+    expect([bare.status, bare.headers.get("location")]).toEqual([301, root(marker)]);
+
+    const ro = readOnly.instructions;
+    expect(ro).toContain("is read-only");
+    expect(ro).not.toContain("PUT its processedUrl");
+    expect(ro).toContain("original.url has the unchanged original");
+
+    // An expired link explains itself instead of serving instructions.
+    await env.DB.prepare("UPDATE grants SET expires_at = ? WHERE id = ?").bind(new Date(Date.now() - 1000).toISOString(), marker.grant.id).run();
+    expect((await call(root(marker))).status).toBe(410);
+  });
+
   it("rejects malformed and unknown tokens", async () => {
     expect((await call("/a/nope/manifest.json")).status).toBe(404);
     expect((await call(`/a/pi_${"A".repeat(43)}/manifest.json`)).status).toBe(404);

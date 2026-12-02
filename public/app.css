@@ -247,6 +247,9 @@ nav [aria-current="page"] {
   justify-content: space-between;
   align-items: center;
 }
+#new-link button {
+  margin: 8px 8px 0 0;
+}
 .notice small {
   color: #e0c899;
 }

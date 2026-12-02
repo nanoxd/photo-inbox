@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { agentInstructions } from "./instructions";
 import { DERIVATIVE_MAX_EDGE, ensureDerivative } from "./derivative";
 import { type ImageRow, setProcessed } from "./api";
 import { type AppEnv, nowIso, sha256Hex } from "./util";
@@ -46,6 +47,20 @@ agent.use("/:token/*", async (c, next) => {
   for (const [k, v] of Object.entries(NO_STORE)) c.res.headers.set(k, v);
 });
 
+// Runs after the link check above, so an unknown link still gets 404 and an expired one 410.
+agent.get("/:token", (c) => c.redirect(`${c.req.path}/`, 301));
+
+agent.get("/:token/", (c) => {
+  const grant = c.get("grant");
+  const manifestUrl = `${new URL(c.req.url).origin}/a/${c.req.param("token")}/manifest.json`;
+  const text = agentInstructions(manifestUrl, {
+    canMarkProcessed: grant.can_mark_processed === 1,
+    includeOriginals: grant.include_originals === 1,
+    expiresAt: grant.expires_at,
+  });
+  return c.text(text, 200, { "Content-Type": "text/plain; charset=utf-8" });
+});
+
 agent.get("/:token/manifest.json", async (c) => {
   const grant = c.get("grant");
   const batch = await c.env.DB.prepare("SELECT id, title, notes, created_at, updated_at FROM batches WHERE id = ?")
@@ -89,7 +104,7 @@ agent.get("/:token/manifest.json", async (c) => {
         "Images are listed in upload order. Replace {id} in a urls template with an image id to get its URL; a null template means this link does not allow it.",
         "urls.image is a JPEG with EXIF, XMP and IPTC metadata removed, rotated upright and scaled to fit 2048px. Drop ?compact=1 for per-photo details such as sizes and checksums.",
         "URLs embed this link's token; they stop working when the link expires or is revoked (410 link_expired or link_revoked). Processed marks are kept. The owner can extend an expired link, which keeps these URLs, or create a new one; either way, resume where this one stopped.",
-        "A photo removed from the batch after this manifest was fetched returns 410 photo_removed: skip it. An image error with retryable false (status 422) will not succeed on retry.",
+        "A photo removed from the batch after this manifest was fetched returns 410 photo_removed, or 404 once it is permanently deleted: skip it. An image error with retryable false (status 422) will not succeed on retry; one with retryable true (502) may succeed on a later try, so retry a few times, then skip it.",
         "processed is shared state: people on the batch and other agent links can set or clear it. When access.canMarkProcessed is true, PUT the processed URL after finishing a photo (retries are safe) and DELETE it to undo.",
       ],
     });
@@ -130,7 +145,7 @@ agent.get("/:token/manifest.json", async (c) => {
       "Images are listed in upload order (index 0 first). Image ids are stable for the life of the batch.",
       "image.url is a JPEG with EXIF, XMP and IPTC metadata removed, rotated upright and scaled to fit 2048px.",
       "URLs embed this link's token; they stop working when the link expires or is revoked (410 link_expired or link_revoked). Processed marks are kept. The owner can extend an expired link, which keeps these URLs, or create a new one; either way, resume where this one stopped.",
-      "A photo removed from the batch after this manifest was fetched returns 410 photo_removed: skip it. An image error with retryable false (status 422) will not succeed on retry.",
+      "A photo removed from the batch after this manifest was fetched returns 410 photo_removed, or 404 once it is permanently deleted: skip it. An image error with retryable false (status 422) will not succeed on retry; one with retryable true (502) may succeed on a later try, so retry a few times, then skip it.",
       "processed is shared state: people on the batch and other agent links can set or clear it. When access.canMarkProcessed is true, PUT processedUrl after finishing a photo (retries are safe) and DELETE it to undo.",
     ],
   });
