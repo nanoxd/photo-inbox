@@ -130,7 +130,7 @@ async function imageAccess(env: AppEnv, imageId: string, user: string) {
 /**
  * Sets (by = who) or clears (by = null) the processed mark on a live uploaded
  * photo in the batch. Setting is idempotent: a retry keeps the first time and
- * marker, and may complete the batch, which empties its trash.
+ * marker. A done mark may complete the batch, which empties its trash; a skip never does.
  * Returns the updated row, or null when the photo is not live in the batch.
  */
 export async function setProcessed(env: AppEnv, batchId: string, imageId: string, by: string | null, skipReason: string | null = null) {
@@ -188,9 +188,11 @@ const staleBefore = (now: string) => new Date(Date.parse(now) - STALE_UPLOAD_HOU
 /**
  * Permanently deletes a batch's trashed photos, rows and stored files, once at
  * least one live uploaded photo remains and every live uploaded photo is marked
- * processed. An incomplete upload keeps the trash until it is STALE_UPLOAD_HOURS
- * old; then it counts as failed and is ignored, like a discarded one. A batch
- * with no live uploaded photo keeps the trash. With batchId null, checks every
+ * done. A skipped photo keeps the trash like an unmarked one, so an agent that
+ * skips photos it could not handle never empties the trash. An incomplete
+ * upload keeps the trash until it is STALE_UPLOAD_HOURS old; then it counts as
+ * failed and is ignored, like a discarded one. A batch with no live uploaded
+ * photo keeps the trash. With batchId null, checks every
  * batch (the hourly job, which catches uploads that became stale). The check
  * and the delete are one statement, so a concurrent unmark or upload either
  * lands first and keeps the trash, or lands after the purge.
@@ -200,7 +202,7 @@ export async function purgeTrashIfProcessed(env: AppEnv, batchId: string | null,
     `DELETE FROM images WHERE deleted_at IS NOT NULL AND (?1 IS NULL OR batch_id = ?1)
        AND EXISTS (SELECT 1 FROM images i WHERE i.batch_id = images.batch_id AND i.deleted_at IS NULL AND i.status = 'uploaded')
        AND NOT EXISTS (SELECT 1 FROM images i WHERE i.batch_id = images.batch_id AND i.deleted_at IS NULL
-         AND ((i.status = 'uploaded' AND i.processed_at IS NULL) OR (i.status = 'pending' AND i.created_at > ?2)))
+         AND ((i.status = 'uploaded' AND (i.processed_at IS NULL OR i.processed_skip_reason IS NOT NULL)) OR (i.status = 'pending' AND i.created_at > ?2)))
      RETURNING original_key, derivative_key`,
   )
     .bind(batchId, staleBefore(now))

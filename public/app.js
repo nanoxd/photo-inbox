@@ -329,7 +329,7 @@ async function deleteImage(img) {
   const message =
     img.status === "pending"
       ? `Discard the incomplete upload of ${img.filename}?`
-      : `Move ${img.filename} to the trash? You can restore it for 14 days, or until every remaining photo is processed.`;
+      : `Move ${img.filename} to the trash? You can restore it for 14 days, or until every remaining photo is marked done.`;
   if (!confirm(message)) return;
   await api(`/images/${img.id}`, { method: "DELETE" });
   if (img.status === "uploaded") undoId = img.id;
