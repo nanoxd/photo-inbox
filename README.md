@@ -80,7 +80,9 @@ Creating a link returns `https://<host>/a/<token>/manifest.json` exactly once. O
   "schema": "photo-inbox.manifest.v1",
   "batch": { "id": "bat_…", "title": "Garage donations", "notes": "…" },
   "access": { "readOnly": false, "canMarkProcessed": true, "expiresAt": "…", "originalsIncluded": false },
-  "imageCount": 2,
+  "counts": { "total": 2, "processed": 0, "unprocessed": 2 },  // whole batch, whatever the filters
+  "imageCount": 2,              // images in this response
+  "next": null,                 // URL of the next page with the same filters, or null
   "images": [
     {
       "id": "img_…",            // stable for the life of the batch
@@ -100,6 +102,8 @@ Creating a link returns `https://<host>/a/<token>/manifest.json` exactly once. O
   ]
 }
 ```
+
+For large batches, the manifest takes optional query parameters so an agent can fetch only what it still needs: `processed=false` (or `true`), `limit` (1 to 500), and `after=<position>`, and they combine with `compact=1`. With `limit`, follow `next` until it is `null`; `after` is only valid within that one pass. To resume later, fetch `?processed=false` again without `after`, and do the same when `next` is `null` but `counts.unprocessed` is above 0: an upload that completes late or a photo restored from the trash can land behind the cursor, and positions can be reused. Stop once a pass lists no photo the agent has not already handled, since a read-only link, or photos the agent leaves unmarked, keep `counts.unprocessed` above 0. `index` is always the photo's place among all live photos and shifts when photos are removed, so agents should key on `id`.
 
 Add `?compact=1` for a manifest small enough to read into a model's context: each photo lists only `id`, `position`, `filename` and `processed`, and the URLs are given once as templates (`urls.image`, `urls.original`, `urls.processed`) in which the agent replaces `{id}`. A null template means the link does not allow it. With 300 photos the compact form is 32 KB instead of 204 KB while nothing is marked, and 56 KB instead of 227 KB once everything is.
 
