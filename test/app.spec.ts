@@ -355,7 +355,7 @@ describe("per-user isolation and sharing", () => {
     expect(added).toEqual({ status: 201, body: { member: { email: BOB, role: "editor" } } });
 
     const list = (await json(await call("/api/batches", {}, BOB))).body.batches;
-    expect(list.find((b: any) => b.id === alice.batchId)).toMatchObject({ role: "editor", ownerEmail: ALICE, uploadedCount: 1, pendingCount: 1 });
+    expect(list.find((b: any) => b.id === alice.batchId)).toMatchObject({ role: "editor", ownerEmail: ALICE, uploadedCount: 1, pendingCount: 1, processedCount: 0, coverId: alice.imageId });
     const view = (await json(await call(`/api/batches/${alice.batchId}`, {}, BOB))).body;
     expect(view.images.map((i: any) => i.id)).toEqual([alice.imageId, alice.pendingId]);
     expect(view.grants).toBeNull();

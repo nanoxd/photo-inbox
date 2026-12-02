@@ -4,104 +4,175 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="robots" content="noindex, nofollow" />
+    <meta name="theme-color" content="#15181d" />
     <title>Photo Inbox</title>
     <link rel="stylesheet" href="/app.css" />
   </head>
   <body>
     <header>
-      <h1><a href="#">Photo Inbox</a></h1>
-      <span id="me"></span>
+      <a id="back" href="#" class="brand">Photo Inbox</a><a id="settings-link" href="#/settings">Settings</a
+      ><span id="role" hidden></span>
     </header>
-
     <main>
-      <section id="batches-view">
-        <form id="new-batch">
-          <input name="title" placeholder="New batch title" maxlength="200" />
-          <button type="submit">Create batch</button>
-        </form>
-        <ul id="batch-list" class="list"></ul>
-
-        <h2>Settings</h2>
-        <label class="check" for="retention">Delete my batches automatically</label>
-        <select id="retention" aria-describedby="retention-help">
-          <option value="">Never</option>
-          <option value="7">7 days after last activity</option>
-          <option value="30">30 days after last activity</option>
-          <option value="90">90 days after last activity</option>
-          <option value="365">1 year after last activity</option>
-        </select>
-        <p id="retention-help" class="meta">Counts from a batch's last activity: an upload, delete, restore, title or notes edit, or processed mark, by anyone on the batch or an agent link. Viewing does not count. Applies to every batch you own, including existing ones. Deletion is permanent and removes all its photos, shares, and agent links. Batches shared with you follow their owner's setting.</p>
+      <section id="batches-view" hidden>
+        <div class="heading">
+          <h1>Batches</h1>
+          <a class="button primary" href="#/new">+ New batch</a>
+        </div>
+        <p class="meta">Your batches and those shared with you.</p>
+        <h2>Yours</h2>
+        <ul class="list" id="batch-list"></ul>
+        <h2>Shared with you</h2>
+        <ul class="list" id="shared-list"></ul>
       </section>
-
-      <section id="batch-view" hidden>
-        <p id="shared-by" class="meta" hidden></p>
-        <p id="deletes-at" class="meta warn" hidden></p>
-        <p id="clears-at" class="meta" hidden></p>
-        <div class="batch-head">
-          <input id="batch-title" maxlength="200" aria-label="Batch title" />
-          <textarea id="batch-notes" rows="2" maxlength="4000" placeholder="Notes for whoever processes this batch"></textarea>
-        </div>
-
-        <div class="pickers">
-          <label class="button primary">
-            Take photo
-            <input id="camera-input" type="file" accept="image/*" capture="environment" hidden />
-          </label>
-          <label class="button">
-            Choose photos
-            <input id="file-input" type="file" accept="image/*,.heic,.heif" multiple hidden />
-          </label>
-        </div>
-
-        <div id="queue-summary" class="summary" role="status" aria-live="polite"></div>
-        <ul id="queue" class="queue"></ul>
-
-        <h2>Photos <span id="photo-count"></span></h2>
-        <ul id="images" class="grid"></ul>
-
-        <div id="trash-section" hidden>
-          <h2>Trash <span id="trash-count"></span></h2>
-          <p class="meta">Deleted photos stay here, hidden from agents, until every remaining photo is marked processed or for 14 days, whichever comes first. Then they are deleted permanently.</p>
-          <ul id="trash" class="grid"></ul>
-        </div>
-
-        <div data-owner-only>
-        <h2>Shared with</h2>
-        <p class="meta">Viewers can read notes and photo previews. Editors can also change the batch and photos and download originals (which keep GPS location). Only you can share or delete the batch and manage agent links.</p>
-        <form id="new-member">
-          <input name="email" type="email" placeholder="name@fdp.io" required maxlength="254" autocomplete="off" />
-          <select name="role" aria-label="Access"><option value="editor" selected>Can edit</option><option value="viewer">Can view</option></select>
-          <button type="submit">Share</button>
+      <section id="new-view" hidden>
+        <h1>New batch</h1>
+        <p class="meta">Only you have access until you share it.</p>
+        <form id="new-batch">
+          <label>Batch name<input name="title" maxlength="200" placeholder="Batch title" /></label
+          ><button class="primary">Create batch</button>
         </form>
-        <ul id="members" class="list"></ul>
-
-        <h2>Agent links</h2>
-        <form id="new-grant" class="grant-form">
-          <input name="label" placeholder="Label (optional)" maxlength="200" />
-          <select name="expiresInHours" aria-label="Expires after">
+      </section>
+      <section id="settings-view" hidden>
+        <h1>Settings</h1>
+        <p id="me" class="meta"></p>
+        <h2>Batch retention</h2>
+        <label
+          >Delete my batches automatically<select id="retention" aria-describedby="retention-help">
+            <option value="">Never</option>
+            <option value="7">7 days after last activity</option>
+            <option value="30">30 days after last activity</option>
+            <option value="90">90 days after last activity</option>
+            <option value="365">1 year after last activity</option>
+          </select></label
+        >
+        <p id="retention-help" class="meta">
+          Uploads, edits, deletes, restores, and processed marks count as activity. Viewing does not. This applies to all batches
+          you own, including existing ones. Deletion permanently removes all photos, shares, and agent links. Shared batches
+          follow their owner’s setting.
+        </p>
+      </section>
+      <section id="batch-view" hidden>
+        <div id="batch-heading">
+          <h1 id="title"></h1>
+          <p id="shared-by" class="meta"></p>
+          <p id="deletes-at" class="meta"></p>
+          <p id="clears-at" class="meta"></p>
+          <nav aria-label="Batch">
+            <a data-page="photos">Photos</a><a data-page="access" data-owner-only>Access</a
+            ><a data-page="trash" data-edit>Trash <span id="trash-count"></span></a>
+          </nav>
+        </div>
+        <section data-panel="photos">
+          <div class="pickers" data-edit>
+            <button id="camera" class="primary">Take photo</button><button id="choose">Choose photos</button>
+          </div>
+          <input id="camera-input" type="file" accept="image/*" capture="environment" hidden /><input
+            id="file-input"
+            type="file"
+            accept="image/*,.heic,.heif"
+            multiple
+            hidden
+          />
+          <a id="upload-link" class="notice" data-page="uploads" hidden
+            ><span><strong>Uploads</strong><small id="upload-status"></small></span><b>Review ›</b></a
+          >
+          <div class="heading">
+            <h2>Photos</h2>
+            <span id="photo-count" class="meta"></span>
+          </div>
+          <div id="filters" aria-label="Filter photos">
+            <button>All</button><button>Unprocessed</button><button>Processed</button>
+          </div>
+          <ul id="images" class="grid"></ul>
+          <p id="undo" role="status" hidden></p>
+          <a data-page="details">Batch details</a>
+        </section>
+        <section data-panel="photo" id="photo-detail"></section>
+        <section data-panel="uploads">
+          <h1>Uploads</h1>
+          <p class="meta">These files aren’t in Photos until upload finishes.</p>
+          <div id="queue-summary" role="status"></div>
+          <ul id="queue" class="queue"></ul>
+          <ul id="pending" class="list"></ul>
+        </section>
+        <section data-panel="trash">
+          <h2>Removed photos</h2>
+          <p class="meta">
+            Hidden from agents. Deleted when all remaining photos are processed or after 14 days, whichever comes first.
+          </p>
+          <ul id="trash" class="list"></ul>
+        </section>
+        <section data-panel="access">
+          <div class="heading">
+            <h2>People</h2>
+            <button class="link" popovertarget="person-dialog">Add person</button>
+          </div>
+          <p class="meta">People sign in with their own account.</p>
+          <ul id="members" class="list"></ul>
+          <div class="heading">
+            <h2>Agent links</h2>
+            <button class="link" popovertarget="grant-dialog">Create link</button>
+          </div>
+          <p class="meta">Anyone with a link can read this batch until it expires or you revoke it.</p>
+          <ul id="grants" class="list"></ul>
+          <div id="new-link" class="notice" hidden>
+            <p>Copy this link now; it is shown only once.</p>
+            <input id="new-link-url" aria-label="New agent link" readonly /><button id="copy-link">Copy</button>
+          </div>
+        </section>
+        <section data-panel="details">
+          <h1>Batch details</h1>
+          <form id="edit-batch">
+            <label>Batch name<input id="batch-title" maxlength="200" /></label
+            ><label>Batch notes<textarea id="batch-notes" rows="4" maxlength="4000"></textarea></label
+            ><button data-edit class="primary">Save changes</button>
+          </form>
+          <button id="delete-batch" class="danger" data-owner-only>Delete batch</button
+          ><button id="leave-batch" class="danger" hidden>Remove from my batches</button>
+        </section>
+      </section>
+    </main>
+    <div popover id="person-dialog">
+      <div class="heading">
+        <h2>Add a person</h2>
+        <button popovertarget="person-dialog">Close</button>
+      </div>
+      <form id="new-member">
+        <label>Email address<input name="email" type="email" placeholder="name@example.com" required maxlength="254" /></label
+        ><label>Access<select name="role" disabled>
+            <option value="editor" selected>Can edit</option>
+            <option value="viewer">Can view</option>
+          </select></label
+        >
+        <p class="meta">
+          <span id="viewer-help" hidden>Viewers see previews and processing status.</span> Editors can change photos and download originals, which may contain GPS
+          location.
+        </p>
+        <button class="primary">Share batch</button>
+      </form>
+    </div>
+    <div popover id="grant-dialog">
+      <div class="heading">
+        <h2>Create agent link</h2>
+        <button popovertarget="grant-dialog">Close</button>
+      </div>
+      <form id="new-grant">
+        <label>Label (optional)<input name="label" maxlength="200" /></label
+        ><label
+          >Expires after<select name="expiresInHours">
             <option value="1">1 hour</option>
             <option value="24">1 day</option>
             <option value="72" selected>3 days</option>
             <option value="168">7 days</option>
             <option value="720">30 days</option>
-          </select>
-          <label class="check"><input type="checkbox" name="includeOriginals" /> Include originals (keeps GPS location)</label>
-          <label class="check"><input type="checkbox" name="allowMarkProcessed" checked /> Let the agent mark photos processed</label>
-          <button type="submit">Create link</button>
-        </form>
-        <div id="new-link" class="new-link" hidden>
-          <p>Copy this link now; it is shown only once. Anyone holding it can read this batch until it expires or is revoked.</p>
-          <input id="new-link-url" readonly />
-          <button id="copy-link" type="button">Copy</button>
-        </div>
-        <ul id="grants" class="list"></ul>
-
-        <p class="danger-zone"><button id="delete-batch" type="button" class="danger">Delete batch</button></p>
-        </div>
-        <p class="danger-zone" id="member-actions" hidden><button id="leave-batch" type="button" class="danger">Remove from my batches</button></p>
-      </section>
-    </main>
-
+          </select></label
+        >
+        <label><input type="checkbox" name="allowMarkProcessed" checked /> Let the agent mark photos processed</label
+        ><label><input type="checkbox" name="includeOriginals" /> Include originals (keeps GPS location)</label
+        ><button class="primary">Create link</button>
+      </form>
+    </div>
     <script type="module" src="/app.js"></script>
   </body>
 </html>

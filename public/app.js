@@ -31,15 +31,43 @@ const el = (tag, props = {}, ...children) => {
 let currentBatchId = null;
 let currentRole = null;
 let currentUser = null;
+let images = [];
+let filter = "All";
+let page = "photos";
+let photoId = null;
+let undoId = null;
+const roleName = { owner: "Owner", editor: "Can edit", viewer: "Can view" };
+const shortDate = (iso) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+const preview = (id, className = "") => el("img", { src: `/api/images/${id}/preview`, alt: "", className, loading: "lazy" });
+const action = (textContent, onclick, className = "") => el("button", { type: "button", textContent, onclick, className });
+const batchUrl = (panel = "photos") => `#/b/${currentBatchId}${panel === "photos" ? "" : `/${panel}`}`;
 
 async function route() {
-  const match = location.hash.match(/^#\/b\/(bat_[0-9a-f]+)$/);
-  currentBatchId = match ? match[1] : null;
-  $("#batches-view").hidden = !!currentBatchId;
-  $("#batch-view").hidden = !currentBatchId;
+  const match = location.hash.match(/^#\/b\/(bat_[0-9a-f]+)(?:\/(access|trash|details|uploads|photo\/(img_[0-9a-f]+)))?$/);
+  const id = match?.[1] ?? null;
+  if (currentBatchId !== id) {
+    images = [];
+    currentRole = null;
+    filter = "All";
+    undoId = null;
+  }
+  currentBatchId = id;
+  photoId = match?.[3];
+  page = photoId ? "photo" : match?.[2] || "photos";
+  const view = id ? "batch" : location.hash === "#/settings" ? "settings" : location.hash === "#/new" ? "new" : "batches";
+  for (const section of document.querySelectorAll("main > section"))
+    section.hidden = section.id !== `${view}-view` || view === "batch";
+  $("#back").textContent = view === "batches" ? "Photo Inbox" : "‹ Batches";
+  $("#back").classList.toggle("brand", view === "batches");
+  $("#back").href = "#";
+  $("#settings-link").hidden = view !== "batches";
+  $("#role").hidden = true;
+  document.querySelectorAll(":popover-open").forEach((p) => p.hidePopover());
   $("#new-link").hidden = true;
-  if (currentBatchId) await loadBatch();
-  else await loadBatches();
+  $("#new-link-url").value = "";
+  window.scrollTo(0, 0);
+  if (id) await loadBatch(true);
+  else if (view !== "new") await loadBatches();
 }
 
 let ownedBatches = [];
@@ -49,155 +77,194 @@ async function loadBatches() {
   $("#retention").value = settings.retentionDays === null ? "" : String(settings.retentionDays);
   if ($("#retention").value !== (settings.retentionDays === null ? "" : String(settings.retentionDays))) {
     // A period set through the API that is not one of the presets.
-    $("#retention").append(el("option", { value: String(settings.retentionDays), textContent: `${settings.retentionDays} days after last activity` }));
+    $("#retention").append(
+      el("option", { value: String(settings.retentionDays), textContent: `${settings.retentionDays} days after last activity` }),
+    );
     $("#retention").value = String(settings.retentionDays);
   }
-  $("#batch-list").replaceChildren(
-    ...batches.map((b) =>
-      el(
-        "li",
-        {},
-        el("a", { href: `#/b/${b.id}`, textContent: b.title }),
-        el("span", {
-          className: "meta",
-          textContent: [
-            b.role === "owner" ? null : `shared by ${b.ownerEmail}`,
-            b.deletesAt ? `deletes ${fmtDate(b.deletesAt)}` : null,
-            b.clearsAt ? `empty, clears ${fmtDate(b.clearsAt)}` : null,
-            `${b.uploadedCount} photos${b.pendingCount ? `, ${b.pendingCount} incomplete` : ""}${b.failedCount ? `, ${b.failedCount} failed` : ""}`,
-            fmtDate(b.updatedAt),
-          ]
-            .filter(Boolean)
-            .join(" · "),
-        }),
+  for (const [list, items, empty] of [
+    ["#batch-list", ownedBatches, "No batches yet."],
+    ["#shared-list", batches.filter((b) => b.role !== "owner"), "No shared batches."],
+  ]) {
+    $(list).replaceChildren(
+      ...items.map((b) =>
+        el(
+          "li",
+          {},
+          el(
+            "a",
+            { href: `#/b/${b.id}`, className: "row" },
+            b.coverId ? preview(b.coverId, "thumb") : null,
+            el(
+              "div",
+              {},
+              el("strong", { textContent: b.title }),
+              el("small", { textContent: `${b.processedCount} of ${b.uploadedCount} processed` }),
+              b.role !== "owner" ? el("small", { textContent: `${b.ownerEmail} shared this batch · ${roleName[b.role]}` }) : null,
+              b.pendingCount || b.failedCount
+                ? el("span", { className: "attention", textContent: "Uploads need attention" })
+                : null,
+              b.deletesAt ? el("small", { textContent: `Scheduled for deletion ${shortDate(b.deletesAt)}` }) : null,
+              b.clearsAt ? el("small", { textContent: `Empty batch clears ${shortDate(b.clearsAt)}` }) : null,
+            ),
+          ),
+        ),
       ),
-    ),
-  );
-  if (!batches.length) $("#batch-list").append(el("li", { className: "meta", textContent: "No batches yet." }));
+    );
+    if (!items.length) $(list).append(el("li", { className: "meta", textContent: empty }));
+  }
 }
 
-async function loadBatch() {
+let lastLoad = 0;
+async function loadBatch(navigating = false) {
   const id = currentBatchId;
-  const { batch, images, grants, members } = await api(`/batches/${id}`);
-  if (id !== currentBatchId) return;
+  if (!id) return;
+  const load = ++lastLoad;
+  const { batch, images: result, grants, members, shareRoles } = await api(`/batches/${id}`);
+  if (id !== currentBatchId || load !== lastLoad) return;
+  images = result;
   currentRole = batch.role;
   const isOwner = batch.role === "owner";
-  const readOnly = batch.role === "viewer";
-  $(".pickers").hidden = readOnly;
-  $("#batch-title").readOnly = readOnly;
-  $("#batch-notes").readOnly = readOnly;
-  $("#queue-summary").hidden = readOnly;
-  $("#queue").hidden = readOnly;
+  const canEdit = batch.role !== "viewer";
+  const rolePicker = $("#new-member select");
+  rolePicker.disabled = !shareRoles?.includes("viewer");
+  if (rolePicker.disabled) rolePicker.value = "editor";
+  $("#viewer-help").hidden = rolePicker.disabled;
+  if ((page === "access" && !isOwner) || (["uploads", "trash"].includes(page) && !canEdit)) {
+    location.replace(batchUrl());
+    return;
+  }
+  const subpage = !["photos", "access", "trash"].includes(page);
+  $("#batch-heading").hidden = subpage;
+  $("#back").textContent = subpage ? `‹ ${batch.title}` : "‹ Batches";
+  $("#back").href = subpage ? batchUrl() : "#";
+  $("#role").hidden = false;
+  $("#role").textContent = roleName[currentRole];
+  $("#title").textContent = batch.title;
+  for (const node of document.querySelectorAll("[data-panel]")) node.hidden = node.dataset.panel !== page;
+  for (const node of document.querySelectorAll("[data-page]")) {
+    node.href = batchUrl(node.dataset.page);
+    if (node.dataset.page === page) node.setAttribute("aria-current", "page");
+    else node.removeAttribute("aria-current");
+  }
   for (const node of document.querySelectorAll("[data-owner-only]")) node.hidden = !isOwner;
-  $("#member-actions").hidden = isOwner;
+  for (const node of document.querySelectorAll("[data-edit]")) node.hidden = !canEdit;
+  $("#leave-batch").hidden = isOwner;
   $("#deletes-at").hidden = !batch.deletesAt;
-  $("#deletes-at").textContent = batch.deletesAt
-    ? `This batch and all its photos will be permanently deleted on ${fmtDate(batch.deletesAt)}${isOwner ? " (your retention setting)." : ` (${batch.ownerEmail}'s retention setting).`}`
-    : "";
+  $("#deletes-at").textContent = batch.deletesAt ? `Scheduled for deletion ${shortDate(batch.deletesAt)}` : "";
   $("#clears-at").hidden = !batch.clearsAt;
   $("#clears-at").textContent = batch.clearsAt
     ? `This batch is empty. It will be deleted on ${fmtDate(batch.clearsAt)} unless a photo is added before then.`
     : "";
   $("#shared-by").hidden = isOwner;
-  $("#shared-by").textContent = isOwner ? "" : `Shared with you by ${batch.ownerEmail} · ${readOnly ? "Can view" : "Can edit"}`;
-  $("#batch-title").value = batch.title;
-  $("#batch-notes").value = batch.notes;
-  renderImages(images);
+  $("#shared-by").textContent = isOwner ? "" : `Shared with you by ${batch.ownerEmail}`;
+  for (const [selector, value] of [
+    ["#batch-title", batch.title],
+    ["#batch-notes", batch.notes],
+  ]) {
+    const input = $(selector);
+    input.readOnly = !canEdit;
+    if (navigating || page !== "details" || !canEdit) input.value = value;
+  }
+  renderImages(grants);
+  renderQueue();
+  $("#batch-view").hidden = false;
   if (isOwner) {
     renderGrants(grants);
-    renderMembers(members);
+    renderMembers(members, batch.ownerEmail);
   }
 }
 
-function renderImages(images) {
+function renderImages(grants) {
   const uploaded = images.filter((i) => i.status === "uploaded" && !i.trashed);
   const trashed = images.filter((i) => i.trashed);
-  $("#trash-section").hidden = !trashed.length;
   $("#trash-count").textContent = `(${trashed.length})`;
   $("#trash").replaceChildren(
     ...trashed.map((img) =>
       el(
         "li",
-        { className: "trashed" },
-        el("img", { src: `/api/images/${img.id}/preview`, alt: img.filename, loading: "lazy" }),
+        {},
+        preview(img.id, "thumb"),
         el(
           "div",
-          { className: "caption" },
-          el("span", { textContent: img.filename, title: `Deleted by ${img.trashed.by} at ${fmtDate(img.trashed.at)}` }),
-          el("button", { type: "button", textContent: "Restore", onclick: () => restoreImage(img) }),
+          {},
+          el("strong", { textContent: img.filename }),
+          el("small", { textContent: `Deletes by ${shortDate(img.trashed.expiresAt)}` }),
         ),
-        el("div", {
-          className: "caption meta",
-          textContent: `Deletes ${new Date(img.trashed.expiresAt).toLocaleDateString()}`,
-          title: `Permanently deleted ${fmtDate(img.trashed.expiresAt)}`,
-        }),
+        action("Restore", () => restoreImage(img)),
       ),
     ),
   );
-  const pending = images.filter((i) => i.status === "pending" && !queue.some((q) => q.imageId === i.id));
-  $("#photo-count").textContent = `(${uploaded.length})`;
-  const items = uploaded.map((img) =>
-    el(
-      "li",
-      { className: img.processed ? "processed" : "" },
-      el("img", { src: `/api/images/${img.id}/preview`, alt: img.filename, loading: "lazy" }),
-      img.processed
-        ? el("span", { className: "badge", textContent: "✓ Processed", title: `Marked by ${img.processed.by} at ${fmtDate(img.processed.at)}` })
-        : null,
-      el(
-        "div",
-        { className: "caption" },
-        el("span", { textContent: `${img.position}. ${img.filename}`, title: `${img.filename} · ${fmtBytes(img.bytes)}` }),
-        currentRole === "viewer" ? null : el("button", { type: "button", textContent: "Delete", onclick: () => deleteImage(img) }),
-      ),
-      el(
-        "div",
-        { className: "caption actions", hidden: currentRole === "viewer" },
-        el("button", {
-          type: "button",
-          textContent: img.processed ? "Unmark" : "Mark processed",
-          onclick: () => toggleProcessed(img),
-        }),
-        el("a", { href: `/api/images/${img.id}/original`, textContent: "Original", title: "Original file, keeps GPS location" }),
-      ),
-    ),
-  );
-  // Rows registered but never confirmed: the upload stopped (tab closed, app backgrounded, network lost).
-  for (const img of pending) {
-    items.push(
+  if (!trashed.length) $("#trash").append(el("li", { className: "meta", textContent: "Trash is empty." }));
+  const undo = trashed.find((img) => img.id === undoId);
+  $("#undo").hidden = !undo;
+  if (undo)
+    $("#undo").replaceChildren(
+      "Moved to Trash. ",
+      action("Undo", () => restoreImage(undo)),
+    );
+  $("#photo-count").textContent = `${uploaded.filter((img) => img.processed).length} of ${uploaded.length} processed`;
+  for (const b of $("#filters").children) b.setAttribute("aria-pressed", String(b.textContent === filter));
+  const shown = uploaded.filter((img) => filter === "All" || Boolean(img.processed) === (filter === "Processed"));
+  $("#images").replaceChildren(
+    ...shown.map((img) =>
       el(
         "li",
         {},
-        el("div", {
-          className: img.uploadFailed ? "placeholder failed" : "placeholder",
-          textContent: img.uploadFailed
-            ? `Upload failed. Select ${img.filename} again to retry, or discard it.`
-            : `Incomplete upload. Select ${img.filename} again to finish it.`,
-        }),
         el(
-          "div",
-          { className: "caption" },
-          el("span", { textContent: img.filename }),
-          el("button", { type: "button", textContent: "Discard", onclick: () => deleteImage(img) }),
+          "a",
+          { href: batchUrl(`photo/${img.id}`) },
+          preview(img.id),
+          img.processed ? el("span", { className: "badge", textContent: "✓ Processed" }) : null,
+          el("small", { textContent: img.filename }),
         ),
       ),
-    );
+    ),
+  );
+  if (!shown.length)
+    $("#images").append(el("li", { className: "meta", textContent: uploaded.length ? "No matches." : "No photos yet." }));
+  if (page !== "photo") return;
+  const img = uploaded.find((i) => i.id === photoId);
+  if (!img) {
+    location.replace(batchUrl());
+    return;
   }
-  $("#images").replaceChildren(...items);
+  const detail = $("#photo-detail");
+  detail.replaceChildren(
+    el("h1", { textContent: img.filename }),
+    preview(img.id, "hero"),
+    el("small", { textContent: "Processing" }),
+    el("strong", { textContent: img.processed ? "✓ Processed" : "Unprocessed" }),
+  );
+  if (img.processed) {
+    const by = img.processed.by;
+    const marker = by.startsWith("agent:") ? grants?.find((g) => g.id === by.slice(6))?.label || by : by;
+    detail.append(el("p", { className: "meta", textContent: `Marked by ${marker} · ${fmtDate(img.processed.at)}` }));
+  }
+  if (currentRole !== "viewer")
+    detail.append(
+      el(
+        "div",
+        { className: "detail-actions" },
+        action(img.processed ? "Unmark processed" : "Mark processed", () => toggleProcessed(img), "primary"),
+        action("Move to Trash", () => deleteImage(img), "danger"),
+        el("a", { href: `/api/images/${img.id}/original`, textContent: "Download original (keeps GPS)" }),
+      ),
+    );
 }
 
-function renderMembers(members) {
+function renderMembers(members, owner) {
   $("#members").replaceChildren(
+    el("li", {}, el("div", {}, el("strong", { textContent: owner }), el("small", { textContent: "Owner (you)" }))),
     ...members.map((m) =>
       el(
         "li",
         {},
-        el("div", {}, el("strong", { textContent: m.email }), el("div", { className: "meta", textContent: `${m.role === "viewer" ? "Can view" : "Can edit"} · added ${fmtDate(m.addedAt)}` })),
+        el("div", {}, el("strong", { textContent: m.email }), el("small", { textContent: roleName[m.role] })),
         el("button", { type: "button", className: "danger", textContent: "Remove", onclick: () => removeMember(m.email) }),
       ),
     ),
   );
-  if (!members.length) $("#members").append(el("li", { className: "meta", textContent: "Only you can see this batch." }));
 }
 
 async function removeMember(email) {
@@ -219,14 +286,20 @@ function renderGrants(grants) {
           el("div", {
             className: "meta",
             textContent: [
-              g.revokedAt ? `Revoked ${fmtDate(g.revokedAt)}` : g.active ? `Expires ${fmtDate(g.expiresAt)}` : `Expired ${fmtDate(g.expiresAt)}`,
+              g.revokedAt
+                ? `Revoked ${fmtDate(g.revokedAt)}`
+                : g.active
+                  ? `Expires ${fmtDate(g.expiresAt)}`
+                  : `Expired ${fmtDate(g.expiresAt)}`,
               g.includeOriginals ? "originals included" : "JPEGs only",
               g.canMarkProcessed ? "can mark processed" : "read-only",
               g.lastUsedAt ? `last used ${fmtDate(g.lastUsedAt)}` : "never used",
             ].join(" · "),
           }),
         ),
-        g.active ? el("button", { type: "button", className: "danger", textContent: "Revoke", onclick: () => revokeGrant(g) }) : null,
+        g.active
+          ? el("button", { type: "button", className: "danger", textContent: "Revoke", onclick: () => revokeGrant(g) })
+          : null,
       ),
     ),
   );
@@ -244,6 +317,7 @@ async function deleteImage(img) {
       : `Move ${img.filename} to the trash? You can restore it for 14 days, or until every remaining photo is processed.`;
   if (!confirm(message)) return;
   await api(`/images/${img.id}`, { method: "DELETE" });
+  if (img.status === "uploaded") undoId = img.id;
   await loadBatch();
 }
 
@@ -270,7 +344,14 @@ let active = 0;
 function addFiles(files) {
   if (!currentBatchId) return;
   for (const file of files) {
-    queue.push({ file, batchId: currentBatchId, clientId: crypto.randomUUID().replaceAll("-", ""), state: "queued", loaded: 0, attempts: 0 });
+    queue.push({
+      file,
+      batchId: currentBatchId,
+      clientId: crypto.randomUUID().replaceAll("-", ""),
+      state: "queued",
+      loaded: 0,
+      attempts: 0,
+    });
   }
   renderQueue();
   pump();
@@ -305,7 +386,11 @@ async function upload(item) {
     item.state = "uploading";
     item.loaded = 0;
     renderQueue();
-    const { image, upload: target, duplicate } = await api(`/batches/${item.batchId}/uploads`, {
+    const {
+      image,
+      upload: target,
+      duplicate,
+    } = await api(`/batches/${item.batchId}/uploads`, {
       method: "POST",
       body: JSON.stringify({
         clientId: item.clientId,
@@ -328,7 +413,8 @@ async function upload(item) {
     if (item.batchId === currentBatchId) loadBatch().catch(() => {});
   } catch (err) {
     item.xhr = undefined;
-    const permanent = err.status && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 409 && err.status !== 429;
+    const permanent =
+      err.status && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 409 && err.status !== 429;
     item.error = err.message;
     if (document.visibilityState === "hidden") {
       // The browser suspended or killed the request while the page was in the background.
@@ -357,7 +443,12 @@ function put(item, target) {
     xhr.onload = () => {
       item.xhr = undefined;
       if (xhr.status >= 200 && xhr.status < 300) resolve();
-      else reject(Object.assign(new Error(`Storage rejected upload (HTTP ${xhr.status})`), { status: xhr.status === 403 ? 503 : xhr.status }));
+      else
+        reject(
+          Object.assign(new Error(`Storage rejected upload (HTTP ${xhr.status})`), {
+            status: xhr.status === 403 ? 503 : xhr.status,
+          }),
+        );
     };
     xhr.onerror = () => reject(new Error("Network error during upload"));
     xhr.onabort = () => reject(new Error("Upload aborted"));
@@ -389,6 +480,27 @@ function renderQueue() {
   const unfinished = visible.filter((q) => q.state !== "done");
   const stuck = visible.filter((q) => q.state === "failed" || q.state === "interrupted");
   const done = visible.length - unfinished.length;
+  const pending = images.filter((img) => img.status === "pending" && !visible.some((q) => q.imageId === img.id));
+  const attention = stuck.length + pending.length;
+  $("#upload-link").hidden = currentRole === "viewer" || !(unfinished.length || pending.length);
+  $("#upload-status").textContent = `${unfinished.length - stuck.length} uploading · ${attention} need attention`;
+  $("#pending").replaceChildren(
+    ...pending.map((img) =>
+      el(
+        "li",
+        {},
+        el("strong", { textContent: img.filename }),
+        " ",
+        el("span", {
+          className: img.uploadFailed ? "failed" : "attention",
+          textContent: img.uploadFailed ? "Failed" : "Incomplete",
+        }),
+        el("p", { className: "meta", textContent: "Select this file again to finish the upload." }),
+        action("Select file again", () => $("#file-input").click()),
+        action("Discard", () => deleteImage(img), "danger"),
+      ),
+    ),
+  );
   const summary = $("#queue-summary");
   summary.className = stuck.length ? "summary warn" : "summary";
   summary.textContent = !visible.length
@@ -398,7 +510,8 @@ function renderQueue() {
       : stuck.length
         ? `${stuck.length} upload${stuck.length > 1 ? "s" : ""} did not finish. ${done} of ${visible.length} uploaded.`
         : `Uploading ${done} of ${visible.length} finished. Keep this page open.`;
-  if (stuck.length) summary.append(" ", el("button", { type: "button", textContent: "Retry all", onclick: () => stuck.forEach(retry) }));
+  if (stuck.length)
+    summary.append(" ", el("button", { type: "button", textContent: "Retry all", onclick: () => stuck.forEach(retry) }));
 
   $("#queue").replaceChildren(
     ...visible
@@ -415,7 +528,9 @@ function renderQueue() {
             "span",
             { className: `state-${q.state}`, title: q.error ?? "" },
             q.state === "uploading" ? `${status} ${pct}%` : status,
-            q.state === "failed" || q.state === "interrupted" ? el("button", { type: "button", textContent: "Retry", onclick: () => retry(q) }) : null,
+            q.state === "failed" || q.state === "interrupted"
+              ? el("button", { type: "button", textContent: "Retry", onclick: () => retry(q) })
+              : null,
           ),
           el("progress", { max: 100, value: q.state === "done" ? 100 : pct }),
         );
@@ -438,6 +553,14 @@ window.addEventListener("beforeunload", (e) => {
 });
 
 // ---------- Wiring ----------
+
+$("#camera").onclick = () => $("#camera-input").click();
+$("#choose").onclick = () => $("#file-input").click();
+$("#filters").onclick = (event) => {
+  if (event.target.tagName !== "BUTTON") return;
+  filter = event.target.textContent;
+  renderImages();
+};
 
 $("#retention").addEventListener("change", async (e) => {
   const select = e.target;
@@ -471,20 +594,21 @@ for (const input of [$("#camera-input"), $("#file-input")]) {
   });
 }
 
-const saveBatch = async () => {
-  if (!currentBatchId) return;
+$("#edit-batch").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!currentBatchId || currentRole === "viewer") return;
   await api(`/batches/${currentBatchId}`, {
     method: "PATCH",
     body: JSON.stringify({ title: $("#batch-title").value, notes: $("#batch-notes").value }),
   });
-};
-$("#batch-title").addEventListener("change", saveBatch);
-$("#batch-notes").addEventListener("change", saveBatch);
+  location.hash = batchUrl();
+});
 
 $("#new-grant").addEventListener("submit", async (e) => {
   e.preventDefault();
   const form = e.target;
-  const { manifestUrl } = await api(`/batches/${currentBatchId}/grants`, {
+  const id = currentBatchId;
+  const { manifestUrl } = await api(`/batches/${id}/grants`, {
     method: "POST",
     body: JSON.stringify({
       label: form.label.value,
@@ -493,7 +617,9 @@ $("#new-grant").addEventListener("submit", async (e) => {
       allowMarkProcessed: form.allowMarkProcessed.checked,
     }),
   });
+  if (id !== currentBatchId || page !== "access") return;
   form.reset();
+  $("#grant-dialog").hidePopover();
   $("#new-link-url").value = manifestUrl;
   $("#new-link").hidden = false;
   await loadBatch();
@@ -507,7 +633,11 @@ $("#copy-link").addEventListener("click", async () => {
 $("#new-member").addEventListener("submit", async (e) => {
   e.preventDefault();
   const form = e.target;
-  await api(`/batches/${currentBatchId}/members`, { method: "POST", body: JSON.stringify({ email: form.email.value, role: form.elements.role.value }) });
+  await api(`/batches/${currentBatchId}/members`, {
+    method: "POST",
+    body: JSON.stringify({ email: form.email.value, role: form.elements.role.value }),
+  });
+  $("#person-dialog").hidePopover();
   form.reset();
   await loadBatch();
 });
@@ -536,7 +666,9 @@ window.addEventListener("unhandledrejection", (e) => showError(e.reason));
 
 function showError(err) {
   if (err?.status === 401) {
-    document.body.replaceChildren(el("p", { textContent: "Your Cloudflare Access session expired. Reload the page to sign in again." }));
+    document.body.replaceChildren(
+      el("p", { textContent: "Your Cloudflare Access session expired. Reload the page to sign in again." }),
+    );
     return;
   }
   alert(err?.message ?? String(err));
