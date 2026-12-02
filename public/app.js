@@ -36,6 +36,8 @@ let filter = "All";
 let page = "photos";
 let photoId = null;
 let undoId = null;
+let gridScrollY = 0;
+let gridReturnY = 0;
 /** Unsaved photo notes by image id, so a redraw does not lose them. */
 const noteDrafts = new Map();
 // iPhone camera captures all arrive named image.jpg, so the app names photos by their place in
@@ -51,6 +53,9 @@ const batchUrl = (panel = "photos") => `#/b/${currentBatchId}${panel === "photos
 async function route() {
   const match = location.hash.match(/^#\/b\/(bat_[0-9a-f]+)(?:\/(access|trash|details|uploads|photo\/(img_[0-9a-f]+)))?$/);
   const id = match?.[1] ?? null;
+  const from = currentBatchId === id ? page : null;
+  // Coming back from a photo returns the grid to where it was; every other page starts at the top.
+  if (from === "photos" && match?.[3]) gridScrollY = window.scrollY;
   if (currentBatchId !== id) {
     images = [];
     currentRole = null;
@@ -60,6 +65,7 @@ async function route() {
   currentBatchId = id;
   photoId = match?.[3];
   page = photoId ? "photo" : match?.[2] || "photos";
+  gridReturnY = from === "photo" && page === "photos" ? gridScrollY : 0;
   const view = id ? "batch" : location.hash === "#/settings" ? "settings" : location.hash === "#/new" ? "new" : "batches";
   document.querySelectorAll(":popover-open").forEach((p) => p.hidePopover());
   $("#new-link").hidden = true;
@@ -195,7 +201,7 @@ function renderBatch({ batch, images: result, grants, members, shareRoles }, nav
   for (const section of document.querySelectorAll("main > section")) section.hidden = section.id !== "batch-view";
   $("#back").classList.remove("brand");
   $("#settings-link").hidden = true;
-  if (navigating) window.scrollTo(0, 0);
+  if (navigating) window.scrollTo(0, gridReturnY);
 }
 
 function renderImages(grants) {
