@@ -262,7 +262,9 @@ describe("agent links", () => {
 
     const g2 = await newGrant(batchId, { expiresInHours: 1 });
     await env.DB.prepare("UPDATE grants SET expires_at = ? WHERE id = ?").bind(new Date(Date.now() - 1000).toISOString(), g2.grant.id).run();
-    expect((await json(await call(agentPath(g2.manifestUrl)))).body.error).toBe("link_expired");
+    const expired = await json(await call(agentPath(g2.manifestUrl)));
+    expect(expired).toMatchObject({ status: 410, body: { error: "link_expired" } });
+    expect(expired.body.message).toContain("marks already set are kept");
 
     const g3 = await newGrant(batchId);
     expect((await call(`/api/batches/${batchId}`, { method: "DELETE" })).status).toBe(200);
@@ -300,6 +302,25 @@ describe("agent links", () => {
     expect(roCompact.urls.processed).toBeNull();
     const original = await call(new URL(fill(roCompact.urls.original, a)).pathname);
     expect(new Uint8Array(await original.arrayBuffer())).toEqual(jpegWithLocation());
+  });
+
+  it("says whether a failed JPEG is worth retrying", async () => {
+    const batchId = await newBatch();
+    const big = (await uploadFile(batchId, plainJpeg(), "fail-client-big", "BIG.JPG")).image.id;
+    const gone = (await uploadFile(batchId, otherJpeg(), "fail-client-gone", "GONE.JPG")).image.id;
+    // Too large for the Images binding, and an original missing from storage: neither will ever convert.
+    await env.DB.prepare("UPDATE images SET bytes = ?, derivative_key = NULL WHERE id = ?").bind(30 * 1024 * 1024, big).run();
+    const goneRow = await env.DB.prepare("SELECT original_key, derivative_key FROM images WHERE id = ?").bind(gone).first<any>();
+    await env.PHOTOS.delete([goneRow.original_key, ...(goneRow.derivative_key ? [goneRow.derivative_key] : [])]);
+    await env.DB.prepare("UPDATE images SET derivative_key = NULL WHERE id = ?").bind(gone).run();
+    const base = agentPath((await newGrant(batchId)).manifestUrl).replace("/manifest.json", "");
+    expect(await json(await call(`${base}/images/${big}.jpg`))).toEqual({
+      status: 422,
+      body: { error: "original_too_large_for_conversion", retryable: false },
+    });
+    expect(await json(await call(`${base}/images/${gone}.jpg`))).toEqual({ status: 422, body: { error: "original_missing", retryable: false } });
+    // An id that was never in the batch is still a plain 404.
+    expect((await call(`${base}/images/img_${"0".repeat(32)}.jpg`)).status).toBe(404);
   });
 
   it("rejects malformed and unknown tokens", async () => {
@@ -691,8 +712,10 @@ describe("trash", () => {
     const { a, b, c, grant, base } = await setup();
     expect((await json(await del(c, BOB))).body).toEqual({ trashed: c });
     expect(await manifestIds(grant.manifestUrl)).toEqual([a, b]);
-    expect((await call(`${base}/images/${c}.jpg`)).status).toBe(404);
-    expect((await call(`${base}/images/${c}/processed`, { method: "PUT" })).status).toBe(404);
+    // The agent learns the photo was removed, not that its URL is wrong.
+    for (const res of [await call(`${base}/images/${c}.jpg`), await call(`${base}/images/${c}/processed`, { method: "PUT" })]) {
+      expect(await json(res)).toMatchObject({ status: 410, body: { error: "photo_removed" } });
+    }
     expect((await markAs(c, ALICE)).status).toBe(409);
     // People on the batch can still look at it to decide whether to restore it.
     expect((await call(`/api/images/${c}/preview`, {}, ALICE)).status).toBe(200);

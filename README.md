@@ -103,6 +103,8 @@ Creating a link returns `https://<host>/a/<token>/manifest.json` exactly once. O
 
 Add `?compact=1` for a manifest small enough to read into a model's context: each photo lists only `id`, `position`, `filename` and `processed`, and the URLs are given once as templates (`urls.image`, `urls.original`, `urls.processed`) in which the agent replaces `{id}`. A null template means the link does not allow it. With 300 photos the compact form is 32 KB instead of 204 KB while nothing is marked, and 56 KB instead of 227 KB once everything is.
 
+Errors an agent should handle: `410 link_expired` / `link_revoked` (the message says marks already set are kept, so a new link can resume), `410 photo_removed` for a photo moved to the trash after the manifest was fetched (skip it), and for a JPEG that cannot be made, `422` with `retryable: false` (a missing or oversized original) or `502` with `retryable: true` (a conversion error).
+
 Originals keep all camera metadata, including GPS location. They are served only when the link was created with **Include originals**.
 
 ### iPhone formats (HEIC)
