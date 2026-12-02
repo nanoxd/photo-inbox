@@ -67,9 +67,10 @@
 
         <div data-owner-only>
         <h2>Shared with</h2>
-        <p class="meta">Batches are private. People you add here sign in with their own account and can rename the batch, edit its notes, add, delete, restore, and mark photos processed, and download originals (which keep GPS location). Only you can delete the batch, share it, or create agent links.</p>
+        <p class="meta">Viewers can read notes and photo previews. Editors can also change the batch and photos and download originals (which keep GPS location). Only you can share or delete the batch and manage agent links.</p>
         <form id="new-member">
           <input name="email" type="email" placeholder="name@fdp.io" required maxlength="254" autocomplete="off" />
+          <select name="role" aria-label="Access"><option value="editor" selected>Can edit</option><option value="viewer">Can view</option></select>
           <button type="submit">Share</button>
         </form>
         <ul id="members" class="list"></ul>
