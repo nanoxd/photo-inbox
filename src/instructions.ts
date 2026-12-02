@@ -13,13 +13,13 @@ export function agentInstructions(manifestUrl: string, access: { canMarkProcesse
     "",
     "How to work through the batch:",
     "1. GET the manifest. batch.notes says what the people on the batch want done. images lists the photos in upload order; key on images[].id.",
-    "2. Skip photos whose processed is not null: someone already handled them.",
+    "2. Skip photos whose processed is not null: someone already handled them. For a large batch, GET the manifest with ?processed=false&limit=50 and follow next until it is null.",
     "3. For each remaining photo, GET image.url: a JPEG up to 2048px with location metadata removed. Name saved files by id, not filename.",
     access.includeOriginals
       ? "   original.url has the unchanged original, including GPS location."
       : "   Originals are not shared with this link.",
     access.canMarkProcessed
-      ? "4. After finishing a photo, PUT its processedUrl (no body). Retries are safe. DELETE it to undo. Re-fetch the manifest to resume after a restart."
+      ? "4. After finishing a photo, PUT its processedUrl (no body). Retries are safe. DELETE it to undo. To resume after a restart, GET the manifest with ?processed=false again (no after); stop once it lists no photo you have not already handled."
       : "4. This link cannot mark photos processed; keep track of finished ids yourself.",
     "",
     "Errors:",

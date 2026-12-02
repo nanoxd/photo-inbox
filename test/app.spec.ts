@@ -371,6 +371,8 @@ describe("agent links", () => {
     // Per-photo errors are skipped; only link errors stop the run.
     expect(text).toContain("410 photo_removed, or 404 for one photo");
     expect(text).toContain("extend the link");
+    expect(text).toContain("?processed=false&limit=50 and follow next");
+    expect(text).toContain("GET the manifest with ?processed=false again (no after)");
 
     const bare = await call(root(marker).slice(0, -1), { redirect: "manual" });
     expect([bare.status, bare.headers.get("location")]).toEqual([301, root(marker)]);
@@ -383,6 +385,83 @@ describe("agent links", () => {
     // An expired link explains itself instead of serving instructions.
     await env.DB.prepare("UPDATE grants SET expires_at = ? WHERE id = ?").bind(new Date(Date.now() - 1000).toISOString(), marker.grant.id).run();
     expect((await call(root(marker))).status).toBe(410);
+  });
+
+  it("filters and pages the manifest so an agent can fetch only the photos it still needs", async () => {
+    const batchId = await newBatch();
+    // Distinct bytes per photo (a trailing byte after the JPEG), so none are deduplicated.
+    const ids: string[] = [];
+    for (let n = 0; n < 5; n++) ids.push((await uploadFile(batchId, Uint8Array.from([...plainJpeg(), n]), `page-client-${n}`, `P${n}.JPG`)).image.id);
+    const [p0, p1, p2, p3, p4] = ids;
+    await call(`/api/images/${p0}`, { method: "DELETE" });
+    await call(`/api/images/${p2}/processed`, { method: "PUT" });
+    const grant = await newGrant(batchId);
+    const page = async (query: string) => (await json(await call(agentPath(grant.manifestUrl) + query))).body;
+    const view = (m: any) => m.images.map((i: any) => [i.id, i.index]);
+
+    const first = await page("?processed=false&limit=2");
+    // index counts every live photo (p0 is trashed), not only the filtered ones.
+    expect(view(first)).toEqual([
+      [p1, 0],
+      [p3, 2],
+    ]);
+    expect(first.counts).toEqual({ total: 4, processed: 1, unprocessed: 3 });
+    expect(first.imageCount).toBe(2);
+    const second = await page(new URL(first.next).search);
+    expect(view(second)).toEqual([[p4, 3]]);
+    expect(second.next).toBeNull();
+
+    expect(view(await page("?processed=true"))).toEqual([[p2, 1]]);
+    const p3Position = first.images[1].position;
+    expect(view(await page(`?after=${p3Position}`))).toEqual([[p4, 3]]);
+    // No filters: the whole batch, as before.
+    expect((await page("")).images.map((i: any) => i.id)).toEqual([p1, p2, p3, p4]);
+    expect((await page("")).next).toBeNull();
+    // An exact last page has no next.
+    expect((await page("?limit=4")).next).toBeNull();
+
+    for (const bad of ["?processed=no", "?limit=0", "?limit=501", "?limit=2.5", "?after=-1"]) {
+      expect((await call(agentPath(grant.manifestUrl) + bad)).status).toBe(400);
+    }
+
+    // Compact pages carry next and counts too, and next keeps compact=1.
+    const compact = await page("?compact=1&processed=false&limit=2");
+    expect(compact.schema).toBe("photo-inbox.manifest.compact.v1");
+    expect(compact.images.map((i: any) => i.id)).toEqual([p1, p3]);
+    expect(compact.counts).toEqual({ total: 4, processed: 1, unprocessed: 3 });
+    expect(new URL(compact.next).searchParams.get("compact")).toBe("1");
+    expect((await page(new URL(compact.next).search)).images.map((i: any) => i.id)).toEqual([p4]);
+  });
+
+  it("lets an agent resume with processed=false when a photo lands behind its cursor", async () => {
+    const batchId = await newBatch();
+    // A slow upload is registered first, so it gets the lowest position, but completes last.
+    const bytes = Uint8Array.from([...plainJpeg(), 42]);
+    const reg = await json(
+      await call(`/api/batches/${batchId}/uploads`, {
+        method: "POST",
+        body: JSON.stringify({ clientId: "late-client-slow", filename: "SLOW.JPG", contentType: "image/jpeg", bytes: bytes.length, sha256: await sha256(bytes) }),
+      }),
+    );
+    const slow = reg.body.image.id as string;
+    const fast = [];
+    for (let n = 0; n < 2; n++) fast.push((await uploadFile(batchId, Uint8Array.from([...plainJpeg(), n]), `late-client-fast-${n}`, `FAST${n}.JPG`)).image.id);
+    const grant = await newGrant(batchId);
+    const page = async (query: string) => (await json(await call(agentPath(grant.manifestUrl) + query))).body;
+
+    const first = await page("?processed=false&limit=2");
+    expect(first.images.map((i: any) => i.id)).toEqual(fast);
+    for (const id of fast) await call(new URL(first.images.find((i: any) => i.id === id).processedUrl).pathname, { method: "PUT" });
+
+    const row = await env.DB.prepare("SELECT original_key FROM images WHERE id = ?").bind(slow).first<{ original_key: string }>();
+    await env.PHOTOS.put(row!.original_key, bytes);
+    expect((await call(`/api/images/${slow}/complete`, { method: "POST" })).status).toBe(200);
+
+    // The pass is over, yet counts shows work left; fetching processed=false again without after finds it.
+    const end = await page(new URL(first.next ?? `${grant.manifestUrl}?processed=false&limit=2&after=${first.images[1].position}`).search);
+    expect(end.images).toEqual([]);
+    expect(end.counts.unprocessed).toBe(1);
+    expect((await page("?processed=false&limit=2")).images.map((i: any) => i.id)).toEqual([slow]);
   });
 
   it("rejects malformed and unknown tokens", async () => {
