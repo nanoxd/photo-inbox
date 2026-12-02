@@ -323,6 +323,34 @@ describe("agent links", () => {
     expect((await call(`${base}/images/img_${"0".repeat(32)}.jpg`)).status).toBe(404);
   });
 
+  it("can be extended by the batch owner, keeping the same URL, unless revoked", async () => {
+    const OWNER = "alice@fdp.io";
+    const batchId = await newBatch("Long run", OWNER);
+    await call(`/api/batches/${batchId}/members`, { method: "POST", body: JSON.stringify({ email: "bob@fdp.io" }) }, OWNER);
+    await uploadFile(batchId, plainJpeg(), "extend-client", "E.JPG", OWNER);
+    const g = await newGrant(batchId, { expiresInHours: 1 }, OWNER);
+    const extend = (hours: unknown, user = OWNER, id = g.grant.id) =>
+      call(`/api/grants/${id}`, { method: "PATCH", body: JSON.stringify({ expiresInHours: hours }) }, user);
+    await env.DB.prepare("UPDATE grants SET expires_at = ? WHERE id = ?").bind(new Date(Date.now() - 1000).toISOString(), g.grant.id).run();
+    expect((await call(agentPath(g.manifestUrl))).status).toBe(410);
+
+    // An editor cannot extend it; the owner can, and the expired URL works again.
+    expect((await extend(168, "bob@fdp.io")).status).toBe(404);
+    for (const bad of [0, 721, "x"]) expect((await extend(bad)).status).toBe(400);
+    const res = await json(await extend(168));
+    expect(res.status).toBe(200);
+    expect(res.body.grant.active).toBe(true);
+    const hoursLeft = (Date.parse(res.body.grant.expiresAt) - Date.now()) / 3600_000;
+    expect(hoursLeft).toBeGreaterThan(167);
+    expect(hoursLeft).toBeLessThanOrEqual(168);
+    expect((await json(await call(agentPath(g.manifestUrl)))).body.access.expiresAt).toBe(res.body.grant.expiresAt);
+
+    // Revocation is final.
+    await call(`/api/grants/${g.grant.id}`, { method: "DELETE" }, OWNER);
+    expect((await extend(168)).status).toBe(404);
+    expect((await call(agentPath(g.manifestUrl))).status).toBe(410);
+  });
+
   it("rejects malformed and unknown tokens", async () => {
     expect((await call("/a/nope/manifest.json")).status).toBe(404);
     expect((await call(`/a/pi_${"A".repeat(43)}/manifest.json`)).status).toBe(404);
