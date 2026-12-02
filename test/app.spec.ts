@@ -224,6 +224,10 @@ describe("agent links", () => {
     expect([out[0], out[1]]).toEqual([0xff, 0xd8]);
     expect(containsText(out, "GPS")).toBe(false);
     expect(containsText(out, "41.8781")).toBe(false);
+    expect(jpeg.headers.get("content-disposition")).toBe('inline; filename="IMG_A.jpg"');
+    // The manifest lets an agent verify the JPEG it downloaded.
+    const after = (await json(await call(agentPath(grant.manifestUrl), {}, REMOTE))).body.images[0].image;
+    expect(after).toMatchObject({ status: "ready", bytes: out.byteLength, sha256: await sha256(out) });
 
     const original = await call(`${agentPath(grant.manifestUrl).replace("/manifest.json", "")}/images/${a.image.id}/original`, {}, REMOTE);
     expect(original.status).toBe(403);
@@ -245,6 +249,7 @@ describe("agent links", () => {
     const res = await call(new URL(manifest.images[0].original.url).pathname);
     expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes);
     expect(manifest.images[0].original.sha256).toBe(img.image.sha256);
+    expect(res.headers.get("content-disposition")).toBe('inline; filename="IMG_0001.JPG"');
   });
 
   it("stops working after revocation, expiry, or batch deletion", async () => {

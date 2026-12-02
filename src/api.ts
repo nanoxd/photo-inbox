@@ -74,6 +74,7 @@ export type ImageRow = {
   original_key: string;
   derivative_key: string | null;
   derivative_bytes: number | null;
+  derivative_sha256: string | null;
   derivative_error: string | null;
   created_at: string;
   uploaded_at: string | null;

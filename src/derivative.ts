@@ -1,5 +1,5 @@
 import { derivativeKey } from "./storage";
-import { type AppEnv, nowIso } from "./util";
+import { type AppEnv, nowIso, toHex } from "./util";
 
 /** Longest edge of the agent-facing JPEG. Large enough to read labels, small enough for model inputs. */
 export const DERIVATIVE_MAX_EDGE = 2048;
@@ -39,8 +39,9 @@ export async function ensureDerivative(env: AppEnv, image: ImageRow): Promise<{ 
 
   const key = derivativeKey(image.batch_id, image.id);
   await env.PHOTOS.put(key, jpeg, { httpMetadata: { contentType: "image/jpeg" } });
-  await env.DB.prepare("UPDATE images SET derivative_key = ?, derivative_bytes = ?, derivative_error = NULL, derivative_at = ? WHERE id = ?")
-    .bind(key, jpeg.byteLength, nowIso(), image.id)
+  const sha256 = toHex(await crypto.subtle.digest("SHA-256", jpeg));
+  await env.DB.prepare("UPDATE images SET derivative_key = ?, derivative_bytes = ?, derivative_sha256 = ?, derivative_error = NULL, derivative_at = ? WHERE id = ?")
+    .bind(key, jpeg.byteLength, sha256, nowIso(), image.id)
     .run();
   return { key };
 }
