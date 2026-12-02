@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { agentInstructions } from "./instructions";
 import { DERIVATIVE_MAX_EDGE, ensureDerivative } from "./derivative";
 import { type ImageRow, markRequest, publicMark, setProcessed } from "./api";
-import { type AppEnv, nowIso, sha256Hex } from "./util";
+import { type AppEnv, downloadDisposition, nowIso, sha256Hex } from "./util";
 
 type Grant = { id: string; batch_id: string; label: string; include_originals: number; can_mark_processed: number; expires_at: string; revoked_at: string | null };
 type Vars = { grant: Grant };
@@ -91,19 +91,19 @@ agent.get("/:token/manifest.json", async (c) => {
   if (limit !== undefined && !(/^\d+$/.test(limit) && Number(limit) >= 1 && Number(limit) <= MAX_PAGE)) return c.json({ error: "invalid_limit", max: MAX_PAGE }, 400);
   if (after !== undefined && !/^\d+$/.test(after)) return c.json({ error: "invalid_after" }, 400);
   // index is the photo's place among all live photos, whatever the filters.
-  const { results: rows } = await c.env.DB.prepare(
-    `SELECT * FROM (SELECT *, ROW_NUMBER() OVER (ORDER BY position) - 1 AS idx FROM images WHERE batch_id = ?1 AND status = 'uploaded' AND deleted_at IS NULL)
-     WHERE position > ?2 AND (?3 IS NULL OR (processed_at IS NOT NULL) = ?3) ORDER BY position LIMIT ?4`,
-  )
-    .bind(batch.id, Number(after ?? 0), processed === undefined ? null : processed === "true" ? 1 : 0, limit === undefined ? -1 : Number(limit) + 1)
-    .all<ImageRow & { idx: number }>();
+  // One batch is one transaction, so counts always agree with the page even while photos are marked, trashed or uploaded.
+  const [{ results: rows }, countsResult] = await c.env.DB.batch<unknown>([
+    c.env.DB.prepare(
+      `SELECT * FROM (SELECT *, ROW_NUMBER() OVER (ORDER BY position) - 1 AS idx FROM images WHERE batch_id = ?1 AND status = 'uploaded' AND deleted_at IS NULL)
+       WHERE position > ?2 AND (?3 IS NULL OR (processed_at IS NOT NULL) = ?3) ORDER BY position LIMIT ?4`,
+    ).bind(batch.id, Number(after ?? 0), processed === undefined ? null : processed === "true" ? 1 : 0, limit === undefined ? -1 : Number(limit) + 1),
+    c.env.DB.prepare(
+      "SELECT COUNT(*) AS total, COUNT(processed_at) AS processed FROM images WHERE batch_id = ? AND status = 'uploaded' AND deleted_at IS NULL",
+    ).bind(batch.id),
+  ]);
   const more = limit !== undefined && rows.length > Number(limit);
-  const results = more ? rows.slice(0, -1) : rows;
-  const counts = await c.env.DB.prepare(
-    "SELECT COUNT(*) AS total, COUNT(processed_at) AS processed FROM images WHERE batch_id = ? AND status = 'uploaded' AND deleted_at IS NULL",
-  )
-    .bind(batch.id)
-    .first<{ total: number; processed: number }>();
+  const results = (more ? rows.slice(0, -1) : rows) as (ImageRow & { idx: number })[];
+  const counts = countsResult.results[0] as { total: number; processed: number };
   const base = `${new URL(c.req.url).origin}/a/${c.req.param("token")}`;
   let next: string | null = null;
   if (more) {
@@ -124,7 +124,7 @@ agent.get("/:token/manifest.json", async (c) => {
       label: grant.label,
     },
     // Whole batch, whatever the filters.
-    counts: { total: counts!.total, processed: counts!.processed, unprocessed: counts!.total - counts!.processed },
+    counts: { total: counts.total, processed: counts.processed, unprocessed: counts.total - counts.processed },
     // Images in this response.
     imageCount: results.length,
     // The next page with the same filters, or null when this is the last.
@@ -185,7 +185,7 @@ agent.get("/:token/manifest.json", async (c) => {
         locationMetadata: "removed",
         status: img.derivative_key ? "ready" : img.derivative_error ? "failed" : "generated_on_first_request",
         error: img.derivative_error,
-        // Known once the JPEG exists; sha256 is null for JPEGs made before checksums were recorded.
+        // Known once the JPEG exists; sha256 is null for a JPEG made before checksums were recorded until it is next served.
         bytes: img.derivative_key ? img.derivative_bytes : null,
         sha256: img.derivative_key ? img.derivative_sha256 : null,
         url: `${base}/images/${img.id}.jpg`,
@@ -216,7 +216,7 @@ agent.get("/:token/images/:file{img_[0-9a-f]{32}\\.jpg}", async (c) => {
   const object = await c.env.PHOTOS.get(result.key);
   if (!object) return c.json({ error: "not_found" }, 404);
   return new Response(object.body, {
-    headers: { "Content-Type": "image/jpeg", "Content-Length": String(object.size), "Content-Disposition": inlineName(image.filename.replace(/\.[^.]*$/, "") + ".jpg") },
+    headers: { "Content-Type": "image/jpeg", "Content-Length": String(object.size), "Content-Disposition": downloadDisposition("inline", image.filename, image.id, ".jpg") },
   });
 });
 
@@ -228,7 +228,7 @@ agent.get("/:token/images/:id/original", async (c) => {
   const object = await c.env.PHOTOS.get(image.original_key);
   if (!object) return c.json({ error: "not_found" }, 404);
   return new Response(object.body, {
-    headers: { "Content-Type": image.content_type, "Content-Length": String(object.size), "Content-Disposition": inlineName(image.filename) },
+    headers: { "Content-Type": image.content_type, "Content-Length": String(object.size), "Content-Disposition": downloadDisposition("inline", image.filename, image.id) },
   });
 });
 
@@ -243,9 +243,6 @@ agent.on(["PUT", "DELETE"], "/:token/images/:id/processed", async (c) => {
 });
 
 agent.all("*", (c) => c.json({ error: "not_found" }, 404, NO_STORE));
-
-/** Suggests the photo's own filename to clients that save the download. */
-const inlineName = (filename: string) => `inline; filename="${filename.replace(/[^\w.-]/g, "_")}"`;
 
 /**
  * 410 for a photo someone moved to the trash, so an agent can skip it rather

@@ -225,7 +225,7 @@ describe("agent links", () => {
     expect([out[0], out[1]]).toEqual([0xff, 0xd8]);
     expect(containsText(out, "GPS")).toBe(false);
     expect(containsText(out, "41.8781")).toBe(false);
-    expect(jpeg.headers.get("content-disposition")).toBe('inline; filename="IMG_A.jpg"');
+    expect(jpeg.headers.get("content-disposition")).toBe(`inline; filename="IMG_A-${a.image.id}.jpg"; filename*=UTF-8''IMG_A-${a.image.id}.jpg`);
     // The manifest lets an agent verify the JPEG it downloaded.
     const after = (await json(await call(agentPath(grant.manifestUrl), {}, REMOTE))).body.images[0].image;
     expect(after).toMatchObject({ status: "ready", bytes: out.byteLength, sha256: await sha256(out) });
@@ -250,7 +250,7 @@ describe("agent links", () => {
     const res = await call(new URL(manifest.images[0].original.url).pathname);
     expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes);
     expect(manifest.images[0].original.sha256).toBe(img.image.sha256);
-    expect(res.headers.get("content-disposition")).toBe('inline; filename="IMG_0001.JPG"');
+    expect(res.headers.get("content-disposition")).toBe(`inline; filename="IMG_0001-${img.image.id}.JPG"; filename*=UTF-8''IMG_0001-${img.image.id}.JPG`);
   });
 
   it("stops working after revocation, expiry, or batch deletion", async () => {
@@ -337,7 +337,11 @@ describe("agent links", () => {
 
     // An editor cannot extend it; the owner can, and the expired URL works again.
     expect((await extend(168, "bob@fdp.io")).status).toBe(404);
-    for (const bad of [0, 721, "x"]) expect((await extend(bad)).status).toBe(400);
+    // Only a JSON number counts: true, "24" and [5] are not coerced to hours.
+    for (const bad of [0, -1, 721, "x", "24", true, [5], null]) expect((await json(await extend(bad))).body.error).toBe("invalid_expiry");
+    for (const body of ["null", "[168]", "not json", ""])
+      expect((await call(`/api/grants/${g.grant.id}`, { method: "PATCH", body }, OWNER)).status).toBe(400);
+    expect((await call(agentPath(g.manifestUrl))).status).toBe(410);
     const res = await json(await extend(168));
     expect(res.status).toBe(200);
     expect(res.body.grant.active).toBe(true);
@@ -350,6 +354,62 @@ describe("agent links", () => {
     await call(`/api/grants/${g.grant.id}`, { method: "DELETE" }, OWNER);
     expect((await extend(168)).status).toBe(404);
     expect((await call(agentPath(g.manifestUrl))).status).toBe(410);
+  });
+
+  it("is only created from a strictly typed request", async () => {
+    const batchId = await newBatch();
+    const create = async (body: string) => json(await call(`/api/batches/${batchId}/grants`, { method: "POST", body }));
+    for (const hours of ['"24"', "true", "[5]", "null", "0", "721"])
+      expect((await create(`{"expiresInHours":${hours}}`)).body.error).toBe("invalid_expiry");
+    // "false" is a truthy string: coercing it would leave marking on, or share originals, against the caller's intent.
+    expect((await create('{"allowMarkProcessed":"false"}')).body).toEqual({ error: "invalid_flag", field: "allowMarkProcessed" });
+    expect((await create('{"includeOriginals":1}')).body).toEqual({ error: "invalid_flag", field: "includeOriginals" });
+    for (const body of ["null", "[]", "not json"]) expect((await create(body)).body.error).toBe("invalid_json");
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM grants WHERE batch_id = ?").bind(batchId).first<{ n: number }>())!.n).toBe(0);
+    const ok = await create('{"expiresInHours":24,"allowMarkProcessed":false,"includeOriginals":true}');
+    expect(ok.status).toBe(201);
+    expect(ok.body.grant).toMatchObject({ canMarkProcessed: false, includeOriginals: true });
+  });
+
+  it("names every download uniquely, even when photos share a filename", async () => {
+    const batchId = await newBatch();
+    const heic = (await uploadFile(batchId, plainJpeg(), "name-client-heic", "IMG_0001.HEIC")).image.id;
+    const jpg = (await uploadFile(batchId, otherJpeg(), "name-client-jpg", "IMG_0001.JPG")).image.id;
+    const accented = (await uploadFile(batchId, jpegWithLocation(), "name-client-utf8", "résumé (1).jpg")).image.id;
+    const base = agentPath((await newGrant(batchId, { includeOriginals: true })).manifestUrl).replace("/manifest.json", "");
+    const name = async (path: string) => (await call(path)).headers.get("content-disposition");
+
+    // Both used to download as IMG_0001.jpg.
+    const jpegNames = [await name(`${base}/images/${heic}.jpg`), await name(`${base}/images/${jpg}.jpg`)];
+    expect(jpegNames).toEqual([
+      `inline; filename="IMG_0001-${heic}.jpg"; filename*=UTF-8''IMG_0001-${heic}.jpg`,
+      `inline; filename="IMG_0001-${jpg}.jpg"; filename*=UTF-8''IMG_0001-${jpg}.jpg`,
+    ]);
+    // The UTF-8 name keeps accents and parentheses; the ASCII fallback replaces them.
+    expect(await name(`${base}/images/${accented}/original`)).toBe(
+      `inline; filename="r_sum___1_-${accented}.jpg"; filename*=UTF-8''r%C3%A9sum%C3%A9%20%281%29-${accented}.jpg`,
+    );
+    // The owner's original download is named the same way.
+    expect(await name(`/api/images/${heic}/original`)).toBe(`attachment; filename="IMG_0001-${heic}.HEIC"; filename*=UTF-8''IMG_0001-${heic}.HEIC`);
+  });
+
+  it("fills in the JPEG checksum of a photo made before checksums were recorded the next time it is served", async () => {
+    const batchId = await newBatch();
+    const id = (await uploadFile(batchId, jpegWithLocation(), "old-jpeg-client", "OLD.JPG")).image.id;
+    const grant = await newGrant(batchId);
+    const manifestImage = async () => (await json(await call(agentPath(grant.manifestUrl)))).body.images[0].image;
+    // Make the JPEG and the row look like they predate migration 0009.
+    await call(new URL((await manifestImage()).url).pathname);
+    await env.DB.prepare("UPDATE images SET derivative_sha256 = NULL WHERE id = ?").bind(id).run();
+    expect(await manifestImage()).toMatchObject({ status: "ready", sha256: null });
+
+    const served = new Uint8Array(await (await call(new URL((await manifestImage()).url).pathname)).arrayBuffer());
+    expect(await manifestImage()).toMatchObject({ status: "ready", bytes: served.byteLength, sha256: await sha256(served) });
+
+    // The owner's preview fills it in too.
+    await env.DB.prepare("UPDATE images SET derivative_sha256 = NULL WHERE id = ?").bind(id).run();
+    expect((await call(`/api/images/${id}/preview`)).status).toBe(200);
+    expect((await manifestImage()).sha256).toBe(await sha256(served));
   });
 
   it("hands the agent plain-text instructions that match what the link allows", async () => {
