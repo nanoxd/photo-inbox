@@ -652,6 +652,25 @@ api.post("/batches/:id/grants", async (c) => {
   return c.json({ grant: publicGrant(grant), token, manifestUrl: `${origin}/a/${token}/manifest.json` }, 201);
 });
 
+/**
+ * Sets a link to expire expiresInHours from now, so a long agent run keeps its
+ * URLs. Works on an expired link too; a revoked link stays revoked.
+ */
+api.patch("/grants/:id", async (c) => {
+  const body = await c.req.json<{ expiresInHours?: number }>().catch(() => ({}) as { expiresInHours?: number });
+  const hours = Number(body.expiresInHours);
+  if (!Number.isFinite(hours) || hours <= 0 || hours > MAX_GRANT_HOURS) return c.json({ error: "invalid_expiry", maxHours: MAX_GRANT_HOURS }, 400);
+  // Only the owner of the grant's batch can change it; anyone else sees 404.
+  const row = await c.env.DB.prepare(
+    `UPDATE grants SET expires_at = ? WHERE id = ? AND revoked_at IS NULL
+       AND batch_id IN (SELECT id FROM batches WHERE owner_email = ?) RETURNING *`,
+  )
+    .bind(new Date(Date.now() + hours * 3600_000).toISOString(), c.req.param("id"), c.get("user"))
+    .first<GrantRow>();
+  if (!row) return notFound(c);
+  return c.json({ grant: publicGrant(row) });
+});
+
 api.delete("/grants/:id", async (c) => {
   // Only the owner of the grant's batch can revoke it; anyone else sees 404.
   const result = await c.env.DB.prepare(

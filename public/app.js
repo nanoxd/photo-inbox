@@ -297,6 +297,10 @@ function renderGrants(grants) {
             ].join(" · "),
           }),
         ),
+        // Offered while the link has under 6 days left, including after it expired, so a link just extended to 7 days has no button.
+        !g.revokedAt && Date.parse(g.expiresAt) < Date.now() + (EXTEND_HOURS - 24) * 3600_000
+          ? el("button", { type: "button", textContent: "Extend 7 days", onclick: () => extendGrant(g) })
+          : null,
         g.active
           ? el("button", { type: "button", className: "danger", textContent: "Revoke", onclick: () => revokeGrant(g) })
           : null,
@@ -323,6 +327,12 @@ async function deleteImage(img) {
 
 async function restoreImage(img) {
   await api(`/images/${img.id}/restore`, { method: "POST" });
+  await loadBatch();
+}
+
+const EXTEND_HOURS = 168;
+async function extendGrant(g) {
+  await api(`/grants/${g.id}`, { method: "PATCH", body: JSON.stringify({ expiresInHours: EXTEND_HOURS }) });
   await loadBatch();
 }
 

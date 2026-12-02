@@ -31,10 +31,15 @@ agent.use("/:token/*", async (c, next) => {
         .first<Grant>()
     : null;
   if (!grant) return c.json({ error: "invalid_link", message: "This link does not exist, or its batch was deleted." }, 404, NO_STORE);
-  // Marks this link set stay on the photos, so work can resume with a new link from the batch owner.
-  const resume = "Processed marks already set are kept; ask the batch owner for a new link to continue.";
-  if (grant.revoked_at) return c.json({ error: "link_revoked", message: `The batch owner revoked this link. ${resume}` }, 410, NO_STORE);
-  if (grant.expires_at <= nowIso()) return c.json({ error: "link_expired", expiredAt: grant.expires_at, message: `This link expired. ${resume}` }, 410, NO_STORE);
+  // Marks this link set stay on the photos, so work can resume where it stopped.
+  const kept = "Processed marks already set are kept.";
+  if (grant.revoked_at) return c.json({ error: "link_revoked", message: `The batch owner revoked this link. ${kept} Ask the batch owner for a new link to continue.` }, 410, NO_STORE);
+  if (grant.expires_at <= nowIso())
+    return c.json(
+      { error: "link_expired", expiredAt: grant.expires_at, message: `This link expired. ${kept} Ask the batch owner to extend it, which keeps these URLs, or for a new link.` },
+      410,
+      NO_STORE,
+    );
   c.set("grant", grant);
   c.executionCtx.waitUntil(c.env.DB.prepare("UPDATE grants SET last_used_at = ? WHERE id = ?").bind(nowIso(), grant.id).run());
   await next();
@@ -83,7 +88,7 @@ agent.get("/:token/manifest.json", async (c) => {
       notes: [
         "Images are listed in upload order. Replace {id} in a urls template with an image id to get its URL; a null template means this link does not allow it.",
         "urls.image is a JPEG with EXIF, XMP and IPTC metadata removed, rotated upright and scaled to fit 2048px. Drop ?compact=1 for per-photo details such as sizes and checksums.",
-        "URLs embed this link's token; they stop working when the link expires or is revoked (410 link_expired or link_revoked). Processed marks are kept, so a new link can resume where this one stopped.",
+        "URLs embed this link's token; they stop working when the link expires or is revoked (410 link_expired or link_revoked). Processed marks are kept. The owner can extend an expired link, which keeps these URLs, or create a new one; either way, resume where this one stopped.",
         "A photo removed from the batch after this manifest was fetched returns 410 photo_removed: skip it. An image error with retryable false (status 422) will not succeed on retry.",
         "processed is shared state: people on the batch and other agent links can set or clear it. When access.canMarkProcessed is true, PUT the processed URL after finishing a photo (retries are safe) and DELETE it to undo.",
       ],
@@ -124,7 +129,7 @@ agent.get("/:token/manifest.json", async (c) => {
     notes: [
       "Images are listed in upload order (index 0 first). Image ids are stable for the life of the batch.",
       "image.url is a JPEG with EXIF, XMP and IPTC metadata removed, rotated upright and scaled to fit 2048px.",
-      "URLs embed this link's token; they stop working when the link expires or is revoked (410 link_expired or link_revoked). Processed marks are kept, so a new link can resume where this one stopped.",
+      "URLs embed this link's token; they stop working when the link expires or is revoked (410 link_expired or link_revoked). Processed marks are kept. The owner can extend an expired link, which keeps these URLs, or create a new one; either way, resume where this one stopped.",
       "A photo removed from the batch after this manifest was fetched returns 410 photo_removed: skip it. An image error with retryable false (status 422) will not succeed on retry.",
       "processed is shared state: people on the batch and other agent links can set or clear it. When access.canMarkProcessed is true, PUT processedUrl after finishing a photo (retries are safe) and DELETE it to undo.",
     ],

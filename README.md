@@ -73,7 +73,7 @@ The trash empties itself: as soon as at least one photo remains and every remain
 
 ### Agent links
 
-Creating a link returns `https://<host>/a/<token>/manifest.json` exactly once. Only a SHA-256 of the token is stored. Anyone holding the link can read that one batch until it expires (1 hour to 30 days) or is revoked. By default a link also lets the holder set and clear the processed mark (and nothing else); untick **Let the agent mark photos processed** when creating it for a fully read-only link. Every request re-checks the link in D1, so revoking it or deleting the batch takes effect immediately. Image bytes are streamed through the Worker, so R2 URLs are never handed out. Downloads carry the photo's filename in `Content-Disposition`, and the manifest gives the size and SHA-256 of both the original and the JPEG, so an agent copying photos elsewhere can check each one.
+Creating a link returns `https://<host>/a/<token>/manifest.json` exactly once. Only a SHA-256 of the token is stored. Anyone holding the link can read that one batch until it expires (1 hour to 30 days) or is revoked. By default a link also lets the holder set and clear the processed mark (and nothing else); untick **Let the agent mark photos processed** when creating it for a fully read-only link. Every request re-checks the link in D1, so revoking it or deleting the batch takes effect immediately. For a long run, the owner can **Extend 7 days** (`PATCH /api/grants/:id` with `{"expiresInHours": 168}`, up to 30 days from now), even after the link expired; the URL stays the same. A revoked link cannot be extended. Image bytes are streamed through the Worker, so R2 URLs are never handed out. Downloads carry the photo's filename in `Content-Disposition`, and the manifest gives the size and SHA-256 of both the original and the JPEG, so an agent copying photos elsewhere can check each one.
 
 ```jsonc
 {
@@ -103,7 +103,7 @@ Creating a link returns `https://<host>/a/<token>/manifest.json` exactly once. O
 
 Add `?compact=1` for a manifest small enough to read into a model's context: each photo lists only `id`, `position`, `filename` and `processed`, and the URLs are given once as templates (`urls.image`, `urls.original`, `urls.processed`) in which the agent replaces `{id}`. A null template means the link does not allow it. With 300 photos the compact form is 32 KB instead of 204 KB while nothing is marked, and 56 KB instead of 227 KB once everything is.
 
-Errors an agent should handle: `410 link_expired` / `link_revoked` (the message says marks already set are kept, so a new link can resume), `410 photo_removed` for a photo moved to the trash after the manifest was fetched (skip it), and for a JPEG that cannot be made, `422` with `retryable: false` (a missing or oversized original) or `502` with `retryable: true` (a conversion error).
+Errors an agent should handle: `410 link_expired` / `link_revoked` (the message says marks already set are kept; the owner can extend an expired link, which keeps its URLs, or create a new one), `410 photo_removed` for a photo moved to the trash after the manifest was fetched (skip it), and for a JPEG that cannot be made, `422` with `retryable: false` (a missing or oversized original) or `502` with `retryable: true` (a conversion error).
 
 Originals keep all camera metadata, including GPS location. They are served only when the link was created with **Include originals**.
 
