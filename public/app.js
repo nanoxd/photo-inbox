@@ -312,16 +312,17 @@ function renderImages(grants) {
       input.setSelectionRange(...typing);
     }
   }
+  // Every action is a button: the next step is primary, the rest secondary, and the destructive one stands apart.
   if (currentRole !== "viewer")
     detail.append(
       el(
         "div",
         { className: "detail-actions" },
-        action(img.processed ? "Unmark processed" : "Mark processed", () => toggleProcessed(img), "primary"),
+        action(img.processed ? "Unmark processed" : "Mark processed", () => toggleProcessed(img), img.processed ? "" : "primary"),
         img.processed ? null : action("Skip…", () => skipImage(img)),
-        action("Move to Trash", () => deleteImage(img), "danger"),
-        el("a", { href: `/api/images/${img.id}/original`, textContent: "Download original" }),
+        el("a", { href: `/api/images/${img.id}/original`, className: "button", textContent: "Download original" }),
       ),
+      el("div", { className: "detail-actions" }, action("Move to Trash", () => deleteImage(img), "danger")),
     );
 }
 
