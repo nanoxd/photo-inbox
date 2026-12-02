@@ -1,4 +1,4 @@
-import { derivativeKey } from "./storage";
+import { derivativeKey, objectSha256 } from "./storage";
 import { type AppEnv, nowIso, toHex } from "./util";
 
 /** Longest edge of the agent-facing JPEG. Large enough to read labels, small enough for model inputs. */
@@ -6,7 +6,7 @@ export const DERIVATIVE_MAX_EDGE = 2048;
 /** The Images binding accepts at most 20 MB of input. */
 export const IMAGES_INPUT_LIMIT = 20 * 1024 * 1024;
 
-type ImageRow = { id: string; batch_id: string; bytes: number; original_key: string; derivative_key: string | null };
+type ImageRow = { id: string; batch_id: string; bytes: number; original_key: string; derivative_key: string | null; derivative_sha256: string | null };
 
 /**
  * Builds the shared JPEG derivative for an uploaded original (JPEG, PNG, HEIC,
@@ -15,7 +15,17 @@ type ImageRow = { id: string; batch_id: string; bytes: number; original_key: str
  * never leaves the private originals. Stores it in R2 and records it in D1.
  */
 export async function ensureDerivative(env: AppEnv, image: ImageRow): Promise<{ key: string } | { error: string }> {
-  if (image.derivative_key && (await env.PHOTOS.head(image.derivative_key))) return { key: image.derivative_key };
+  if (image.derivative_key && (await env.PHOTOS.head(image.derivative_key))) {
+    // JPEGs made before checksums were recorded get theirs the next time they are served.
+    if (!image.derivative_sha256) {
+      const sha256 = await objectSha256(env, image.derivative_key);
+      if (sha256)
+        await env.DB.prepare("UPDATE images SET derivative_sha256 = ? WHERE id = ? AND derivative_key = ? AND derivative_sha256 IS NULL")
+          .bind(sha256, image.id, image.derivative_key)
+          .run();
+    }
+    return { key: image.derivative_key };
+  }
 
   const fail = async (error: string) => {
     await env.DB.prepare("UPDATE images SET derivative_error = ? WHERE id = ?").bind(error, image.id).run();

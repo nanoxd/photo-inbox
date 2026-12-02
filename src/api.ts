@@ -2,7 +2,7 @@ import { Hono, type Context } from "hono";
 import { agentInstructions } from "./instructions";
 import { ensureDerivative } from "./derivative";
 import { deletePrefix, objectSha256, originalKey, uploadTarget } from "./storage";
-import { type AppEnv, MAX_UPLOAD_BYTES, isLocalHost, newId, newToken, normalizeContentType, nowIso, sha256Hex } from "./util";
+import { type AppEnv, MAX_UPLOAD_BYTES, downloadDisposition, isLocalHost, newId, newToken, normalizeContentType, nowIso, sha256Hex } from "./util";
 
 /**
  * Signed-in user API. Signing in through Cloudflare Access only identifies the
@@ -99,6 +99,14 @@ type GrantRow = {
 type MemberRow = { email: string; role: Exclude<Role, "owner">; added_at: string };
 
 const MAX_GRANT_HOURS = 24 * 30;
+/** A link lifetime in hours: a JSON number above 0 and at most MAX_GRANT_HOURS. Strings, booleans and arrays are rejected, not coerced. */
+const validHours = (value: unknown): value is number => typeof value === "number" && value > 0 && value <= MAX_GRANT_HOURS;
+const invalidExpiry = (c: Ctx) => c.json({ error: "invalid_expiry", maxHours: MAX_GRANT_HOURS }, 400);
+/** The parsed JSON body when it is an object, or null for none, malformed JSON, null, arrays and other values. */
+async function jsonObject(c: Ctx): Promise<Record<string, unknown> | null> {
+  const body: unknown = await c.req.json().catch(() => null);
+  return typeof body === "object" && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : null;
+}
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const text = (value: unknown, max: number) => (typeof value === "string" ? value.trim().slice(0, max) : "");
 const notFound = (c: Ctx) => c.json({ error: "not_found" }, 404);
@@ -628,7 +636,7 @@ api.get("/images/:id/original", async (c) => {
   return new Response(object.body, {
     headers: {
       "Content-Type": image.content_type,
-      "Content-Disposition": `attachment; filename="${image.filename.replace(/[^\w.-]/g, "_")}"`,
+      "Content-Disposition": downloadDisposition("attachment", image.filename, image.id),
       "Cache-Control": "private, no-store",
     },
   });
@@ -663,9 +671,13 @@ api.post("/batches/:id/grants", async (c) => {
   const access = await batchAccess(c.env, c.req.param("id"), c.get("user"));
   if (!access) return notFound(c);
   if (access.role !== "owner") return ownerOnly(c);
-  const body = await c.req.json<{ label?: string; expiresInHours?: number; includeOriginals?: boolean; allowMarkProcessed?: boolean }>();
-  const hours = Number(body.expiresInHours ?? 72);
-  if (!Number.isFinite(hours) || hours <= 0 || hours > MAX_GRANT_HOURS) return c.json({ error: "invalid_expiry", maxHours: MAX_GRANT_HOURS }, 400);
+  const body = await jsonObject(c);
+  if (!body) return c.json({ error: "invalid_json" }, 400);
+  const hours = body.expiresInHours === undefined ? 72 : body.expiresInHours;
+  if (!validHours(hours)) return invalidExpiry(c);
+  // A string such as "false" must not silently leave marking on.
+  for (const flag of ["includeOriginals", "allowMarkProcessed"])
+    if (body[flag] !== undefined && typeof body[flag] !== "boolean") return c.json({ error: "invalid_flag", field: flag }, 400);
   const token = newToken();
   const grant: GrantRow = {
     id: newId("grt"),
@@ -700,9 +712,8 @@ api.post("/batches/:id/grants", async (c) => {
  * URLs. Works on an expired link too; a revoked link stays revoked.
  */
 api.patch("/grants/:id", async (c) => {
-  const body = await c.req.json<{ expiresInHours?: number }>().catch(() => ({}) as { expiresInHours?: number });
-  const hours = Number(body.expiresInHours);
-  if (!Number.isFinite(hours) || hours <= 0 || hours > MAX_GRANT_HOURS) return c.json({ error: "invalid_expiry", maxHours: MAX_GRANT_HOURS }, 400);
+  const hours = (await jsonObject(c))?.expiresInHours;
+  if (!validHours(hours)) return invalidExpiry(c);
   // Only the owner of the grant's batch can change it; anyone else sees 404.
   const row = await c.env.DB.prepare(
     `UPDATE grants SET expires_at = ? WHERE id = ? AND revoked_at IS NULL

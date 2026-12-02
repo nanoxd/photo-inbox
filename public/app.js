@@ -252,7 +252,7 @@ function renderImages(grants) {
         action(img.processed ? "Unmark processed" : "Mark processed", () => toggleProcessed(img), "primary"),
         img.processed ? null : action("Skip…", () => skipImage(img)),
         action("Move to Trash", () => deleteImage(img), "danger"),
-        el("a", { href: `/api/images/${img.id}/original`, textContent: "Download original (keeps GPS)" }),
+        el("a", { href: `/api/images/${img.id}/original`, textContent: "Download original" }),
       ),
     );
 }
@@ -305,7 +305,8 @@ function renderGrants(grants) {
         !g.revokedAt && Date.parse(g.expiresAt) < Date.now() + (EXTEND_HOURS - 24) * 3600_000
           ? el("button", { type: "button", textContent: "Extend 7 days", onclick: () => extendGrant(g) })
           : null,
-        g.active
+        // An expired link can still be extended, so revoking it is what makes it permanently dead.
+        !g.revokedAt
           ? el("button", { type: "button", className: "danger", textContent: "Revoke", onclick: () => revokeGrant(g) })
           : null,
       ),
@@ -329,7 +330,7 @@ async function deleteImage(img) {
   const message =
     img.status === "pending"
       ? `Discard the incomplete upload of ${img.filename}?`
-      : `Move ${img.filename} to the trash? You can restore it for 14 days, or until every remaining photo is marked done.`;
+      : `Move ${img.filename} to the trash? You can restore it for 14 days, or until every remaining photo is marked processed (skipped photos don't count).`;
   if (!confirm(message)) return;
   await api(`/images/${img.id}`, { method: "DELETE" });
   if (img.status === "uploaded") undoId = img.id;
@@ -343,12 +344,16 @@ async function restoreImage(img) {
 
 const EXTEND_HOURS = 168;
 async function extendGrant(g) {
+  const message = g.active
+    ? "Extend this link to 7 days from now? Agents using it keep access until then."
+    : "This link has expired. Extending it makes it work again for 7 days, for anyone who still has a copy of it. Continue?";
+  if (!confirm(message)) return;
   await api(`/grants/${g.id}`, { method: "PATCH", body: JSON.stringify({ expiresInHours: EXTEND_HOURS }) });
   await loadBatch();
 }
 
 async function revokeGrant(g) {
-  if (!confirm("Revoke this link? Agents using it lose access immediately.")) return;
+  if (!confirm(g.active ? "Revoke this link? Agents using it lose access immediately." : "Revoke this expired link? Once revoked, it can never be extended.")) return;
   await api(`/grants/${g.id}`, { method: "DELETE" });
   await loadBatch();
 }

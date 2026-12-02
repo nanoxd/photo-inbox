@@ -24,6 +24,19 @@ export function newToken(): string {
   return "pi_" + b64.replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
 
+/**
+ * Content-Disposition for a photo download, named `<filename stem>-<image id><ext>`.
+ * The image id keeps names unique within a batch, where filenames repeat
+ * (IMG_0001.HEIC and IMG_0001.JPG both make IMG_0001.jpg). filename* carries
+ * the name in UTF-8; filename is an ASCII fallback for older clients.
+ * ext defaults to the filename's own extension.
+ */
+export function downloadDisposition(type: "inline" | "attachment", filename: string, imageId: string, ext = filename.match(/\.[^.]*$/)?.[0] ?? "") {
+  const name = `${filename.replace(/\.[^.]*$/, "") || "photo"}-${imageId}${ext}`;
+  const encoded = encodeURIComponent(name).replace(/['()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `${type}; filename="${name.replace(/[^\w.-]/g, "_")}"; filename*=UTF-8''${encoded}`;
+}
+
 export function isLocalHost(url: URL): boolean {
   return url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]";
 }
