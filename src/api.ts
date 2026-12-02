@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono";
-import { agentInstructions } from "./agent";
+import { agentInstructions } from "./instructions";
 import { ensureDerivative } from "./derivative";
 import { deletePrefix, objectSha256, originalKey, uploadTarget } from "./storage";
 import { type AppEnv, MAX_UPLOAD_BYTES, isLocalHost, newId, newToken, normalizeContentType, nowIso, sha256Hex } from "./util";

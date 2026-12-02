@@ -364,10 +364,13 @@ describe("agent links", () => {
     expect(res.headers.get("cache-control")).toBe("private, no-store");
     const text = await res.text();
     // The page served at the link and the text returned at creation are the same.
-    expect(text).toBe(marker.instructions.replace(LOCAL, REMOTE));
+    expect(text).toBe(marker.instructions.replaceAll(LOCAL, REMOTE));
     expect(text).toContain(`Manifest (JSON): ${REMOTE}${agentPath(marker.manifestUrl)}`);
     expect(text).toContain("PUT its processedUrl");
     expect(text).toContain("Originals are not shared");
+    // Per-photo errors are skipped; only link errors stop the run.
+    expect(text).toContain("410 photo_removed, or 404 for one photo");
+    expect(text).toContain("extend the link");
 
     const bare = await call(root(marker).slice(0, -1), { redirect: "manual" });
     expect([bare.status, bare.headers.get("location")]).toEqual([301, root(marker)]);

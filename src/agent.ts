@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { agentInstructions } from "./instructions";
 import { DERIVATIVE_MAX_EDGE, ensureDerivative } from "./derivative";
 import { type ImageRow, setProcessed } from "./api";
 import { type AppEnv, nowIso, sha256Hex } from "./util";
@@ -46,36 +47,7 @@ agent.use("/:token/*", async (c, next) => {
   for (const [k, v] of Object.entries(NO_STORE)) c.res.headers.set(k, v);
 });
 
-/**
- * Plain-text instructions for an agent handed this link: what the link allows
- * and how to work through the batch. Served at the link's root and returned
- * when the link is created, so the owner can paste it to an agent as is.
- */
-export function agentInstructions(manifestUrl: string, access: { canMarkProcessed: boolean; includeOriginals: boolean; expiresAt: string }) {
-  const lines = [
-    "Photo Inbox agent link",
-    "",
-    `Manifest (JSON): ${manifestUrl}`,
-    `This link expires at ${access.expiresAt}. It ${access.canMarkProcessed ? "can read the batch and mark photos processed" : "is read-only"}; it cannot upload, delete or move photos.`,
-    "",
-    "How to work through the batch:",
-    "1. GET the manifest. batch.notes says what the owner wants done. images lists the photos in upload order; key on images[].id.",
-    "2. Skip photos whose processed is not null: someone already handled them.",
-    "3. For each remaining photo, GET image.url: a JPEG up to 2048px with location metadata removed.",
-    access.includeOriginals
-      ? "   original.url has the unchanged original, including GPS location."
-      : "   Originals are not shared with this link.",
-    access.canMarkProcessed
-      ? "4. After finishing a photo, PUT its processedUrl (no body). Retries are safe. DELETE it to undo. Re-fetch the manifest to resume after a restart."
-      : "4. This link cannot mark photos processed; keep track of finished ids yourself.",
-    "",
-    "Errors: 410 link_expired or link_revoked means stop and ask the owner for a new link; processed marks already set are kept. 404 for one photo means it was removed from the batch; skip it.",
-    "Every URL contains this link's secret token. Do not write image URLs into shared documents.",
-  ];
-  return lines.join("\n") + "\n";
-}
-
-// The redirect reveals nothing; the instructions page checks the link.
+// Runs after the link check above, so an unknown link still gets 404 and an expired one 410.
 agent.get("/:token", (c) => c.redirect(`${c.req.path}/`, 301));
 
 agent.get("/:token/", (c) => {
@@ -132,7 +104,7 @@ agent.get("/:token/manifest.json", async (c) => {
         "Images are listed in upload order. Replace {id} in a urls template with an image id to get its URL; a null template means this link does not allow it.",
         "urls.image is a JPEG with EXIF, XMP and IPTC metadata removed, rotated upright and scaled to fit 2048px. Drop ?compact=1 for per-photo details such as sizes and checksums.",
         "URLs embed this link's token; they stop working when the link expires or is revoked (410 link_expired or link_revoked). Processed marks are kept. The owner can extend an expired link, which keeps these URLs, or create a new one; either way, resume where this one stopped.",
-        "A photo removed from the batch after this manifest was fetched returns 410 photo_removed: skip it. An image error with retryable false (status 422) will not succeed on retry.",
+        "A photo removed from the batch after this manifest was fetched returns 410 photo_removed, or 404 once it is permanently deleted: skip it. An image error with retryable false (status 422) will not succeed on retry; one with retryable true (502) may succeed on a later try, so retry a few times, then skip it.",
         "processed is shared state: people on the batch and other agent links can set or clear it. When access.canMarkProcessed is true, PUT the processed URL after finishing a photo (retries are safe) and DELETE it to undo.",
       ],
     });
@@ -173,7 +145,7 @@ agent.get("/:token/manifest.json", async (c) => {
       "Images are listed in upload order (index 0 first). Image ids are stable for the life of the batch.",
       "image.url is a JPEG with EXIF, XMP and IPTC metadata removed, rotated upright and scaled to fit 2048px.",
       "URLs embed this link's token; they stop working when the link expires or is revoked (410 link_expired or link_revoked). Processed marks are kept. The owner can extend an expired link, which keeps these URLs, or create a new one; either way, resume where this one stopped.",
-      "A photo removed from the batch after this manifest was fetched returns 410 photo_removed: skip it. An image error with retryable false (status 422) will not succeed on retry.",
+      "A photo removed from the batch after this manifest was fetched returns 410 photo_removed, or 404 once it is permanently deleted: skip it. An image error with retryable false (status 422) will not succeed on retry; one with retryable true (502) may succeed on a later try, so retry a few times, then skip it.",
       "processed is shared state: people on the batch and other agent links can set or clear it. When access.canMarkProcessed is true, PUT processedUrl after finishing a photo (retries are safe) and DELETE it to undo.",
     ],
   });
