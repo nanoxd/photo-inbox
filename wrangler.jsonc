@@ -6,8 +6,11 @@
   "observability": { "enabled": true },
   // Hourly: permanently delete batches past their owner's retention period.
   "triggers": { "crons": ["17 * * * *"] },
-  // Served on workers.dev behind a Cloudflare Access application (see README).
+  // Served on the custom domain behind Cloudflare Access applications (see README).
+  // Cloudflare creates the DNS record and certificate when the domain is attached.
+  // workers.dev stays on so agent links created before the move keep working.
   // Preview and version URLs are off so no other hostname reaches the Worker.
+  "routes": [{ "pattern": "pbox.lunarlabs.app", "custom_domain": true }],
   "workers_dev": true,
   "preview_urls": false,
   // The Worker runs before static assets so the owner UI is gated by the same
