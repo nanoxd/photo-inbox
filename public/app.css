@@ -227,6 +227,21 @@ nav [aria-current="page"] {
   background: #163c30;
   color: #bcf1d7;
 }
+.badge.todo {
+  background: var(--surface);
+  color: var(--ink);
+}
+.status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 0 0 14px;
+}
+.status .badge {
+  font-size: 0.9rem;
+  padding: 4px 9px;
+}
 .attention {
   color: #ffdb9e;
   background: #44351e;
