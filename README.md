@@ -40,9 +40,10 @@ Signing in through Access only proves who you are. The Access policy is the sign
 
 ### Processed mark
 
-Each photo has an optional processed mark (`processed: { at, by }` or `null`), so a person or an agent working through a batch item by item can track where it is. `by` is the person's email, or `agent:<link id>` for an agent link. Setting it again keeps the first time and marker, so retries are safe. Viewers can see the mark; owners, editors, and agent links allowed to mark can change it.
+Each photo has an optional processed mark (`processed: { at, by, outcome, reason }` or `null`), so a person or an agent working through a batch item by item can track where it is. `by` is the person's email, or `agent:<link id>` for an agent link. Setting it again keeps the first time and marker, so retries are safe. Viewers can see the mark; owners, editors, and agent links allowed to mark can change it.
 
-* People on the batch: the **Mark processed** / **Unmark** button on each photo (`PUT` / `DELETE /api/images/:id/processed`).
+* A mark is either `outcome: "done"` or `outcome: "skipped"` with a `reason` (up to 500 characters), for a photo that could not be processed, such as one too blurry to read. Send `PUT` with the body `{"outcome": "skipped", "reason": "…"}` to skip; no body marks it done. Skipped photos count as handled, including for emptying the trash, and show their reason to people on the batch. Clearing the mark clears the reason.
+* People on the batch: the **Mark processed** / **Skip…** / **Unmark** buttons on each photo (`PUT` / `DELETE /api/images/:id/processed`).
 * Agents: through an agent link that allows it. **Let the agent mark photos processed** is ticked by default when creating a link (the API's `allowMarkProcessed` defaults to `true`); untick it, or send `false`, for a read-only link. A link that allows it has `access.canMarkProcessed: true` and a `processedUrl` per image; `PUT` marks, `DELETE` clears. That is the link's only write. Read-only links get `403` for it.
 
 ### Automatic deletion (retention)
@@ -94,7 +95,7 @@ Creating a link returns `https://<host>/a/<token>/manifest.json` exactly once. O
       "position": 1,
       "filename": "IMG_0001.HEIC",
       "uploadedAt": "…",
-      "processed": null,        // or { "at": "…", "by": "bob@fdp.io" | "agent:grt_…" }
+      "processed": null,        // or { "at": "…", "by": "bob@fdp.io" | "agent:grt_…", "outcome": "done" | "skipped", "reason": null | "…" }
       "processedUrl": "https://<host>/a/<token>/images/img_…/processed", // null on read-only links
       "original": { "contentType": "image/heic", "bytes": 2481234, "sha256": "…", "url": null },
       "image": {                // agent-friendly JPEG, location metadata removed

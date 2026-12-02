@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { agentInstructions } from "./instructions";
 import { DERIVATIVE_MAX_EDGE, ensureDerivative } from "./derivative";
-import { type ImageRow, setProcessed } from "./api";
+import { type ImageRow, markRequest, publicMark, setProcessed } from "./api";
 import { type AppEnv, nowIso, sha256Hex } from "./util";
 
 type Grant = { id: string; batch_id: string; label: string; include_originals: number; can_mark_processed: number; expires_at: string; revoked_at: string | null };
@@ -28,6 +28,9 @@ const PAGING_NOTE =
   "For a large batch, fetch ?processed=false&limit=50 and follow next until it is null; after is only valid within that pass. " +
   "To resume later, or when next is null but counts.unprocessed is above 0 (a photo arrived or was unmarked behind the cursor), fetch ?processed=false again without after, " +
   "and stop once a pass lists no photo you have not already handled: a read-only link, or photos you leave unmarked, keep counts.unprocessed above 0. counts covers the whole batch.";
+
+const SKIP_NOTE =
+  "If a photo cannot be processed, PUT its processed URL with the JSON body {\"outcome\":\"skipped\",\"reason\":\"...\"} instead, so people see why. processed.outcome is \"done\" or \"skipped\"; a skipped photo is handled (it counts as processed and is left out of processed=false), but the batch's trash is only emptied once every photo is done. An existing mark is kept whole, so check processed.outcome in the response: to change a mark, DELETE it first.";
 
 const NO_STORE = {
   "Cache-Control": "private, no-store",
@@ -143,7 +146,7 @@ agent.get("/:token/manifest.json", async (c) => {
         id: img.id,
         position: img.position,
         filename: img.filename,
-        processed: img.processed_at ? { at: img.processed_at, by: img.processed_by } : null,
+        processed: publicMark(img),
       })),
       notes: [
         "Images are listed in upload order. Replace {id} in a urls template with an image id to get its URL; a null template means this link does not allow it.",
@@ -152,6 +155,7 @@ agent.get("/:token/manifest.json", async (c) => {
         "URLs embed this link's token; they stop working when the link expires or is revoked (410 link_expired or link_revoked). Processed marks are kept. The owner can extend an expired link, which keeps these URLs, or create a new one; either way, resume where this one stopped.",
         "A photo removed from the batch after this manifest was fetched returns 410 photo_removed, or 404 once it is permanently deleted: skip it. An image error with retryable false (status 422) will not succeed on retry; one with retryable true (502) may succeed on a later try, so retry a few times, then skip it.",
         "processed is shared state: people on the batch and other agent links can set or clear it. When access.canMarkProcessed is true, PUT the processed URL after finishing a photo (retries are safe) and DELETE it to undo. Marks this link sets have processed.by equal to access.markedBy.",
+        SKIP_NOTE,
       ],
     });
   }
@@ -165,7 +169,7 @@ agent.get("/:token/manifest.json", async (c) => {
       filename: img.filename,
       uploadedAt: img.uploaded_at,
       // null until someone (a person or an agent link) marks the photo processed.
-      processed: img.processed_at ? { at: img.processed_at, by: img.processed_by } : null,
+      processed: publicMark(img),
       // PUT to mark processed, DELETE to clear. Present only when this link may do so.
       processedUrl: grant.can_mark_processed === 1 ? `${base}/images/${img.id}/processed` : null,
       original: {
@@ -194,6 +198,7 @@ agent.get("/:token/manifest.json", async (c) => {
       "URLs embed this link's token; they stop working when the link expires or is revoked (410 link_expired or link_revoked). Processed marks are kept. The owner can extend an expired link, which keeps these URLs, or create a new one; either way, resume where this one stopped.",
       "A photo removed from the batch after this manifest was fetched returns 410 photo_removed, or 404 once it is permanently deleted: skip it. An image error with retryable false (status 422) will not succeed on retry; one with retryable true (502) may succeed on a later try, so retry a few times, then skip it.",
       "processed is shared state: people on the batch and other agent links can set or clear it. When access.canMarkProcessed is true, PUT processedUrl after finishing a photo (retries are safe) and DELETE it to undo. Marks this link sets have processed.by equal to access.markedBy.",
+      SKIP_NOTE,
     ],
   });
 });
@@ -230,9 +235,11 @@ agent.get("/:token/images/:id/original", async (c) => {
 agent.on(["PUT", "DELETE"], "/:token/images/:id/processed", async (c) => {
   const grant = c.get("grant");
   if (grant.can_mark_processed !== 1) return c.json({ error: "read_only_link" }, 403);
-  const image = await setProcessed(c.env, grant.batch_id, c.req.param("id"), c.req.method === "PUT" ? `agent:${grant.id}` : null);
+  const mark = c.req.method === "PUT" ? await markRequest(c.req.raw) : { skipReason: null };
+  if ("error" in mark) return c.json(mark, 400);
+  const image = await setProcessed(c.env, grant.batch_id, c.req.param("id"), c.req.method === "PUT" ? `agent:${grant.id}` : null, mark.skipReason);
   if (!image) return missing(c.env, grant, c.req.param("id"));
-  return c.json({ id: image.id, processed: image.processed_at ? { at: image.processed_at, by: image.processed_by } : null });
+  return c.json({ id: image.id, processed: publicMark(image) });
 });
 
 agent.all("*", (c) => c.json({ error: "not_found" }, 404, NO_STORE));
