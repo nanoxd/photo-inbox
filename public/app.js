@@ -259,14 +259,22 @@ function renderImages(grants) {
     el("h1", { textContent: photoName(img) }),
     el("p", { className: "meta", textContent: `${img.filename} · uploaded ${new Date(img.uploadedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` }),
     preview(img.id, "hero"),
-    el("small", { textContent: "Processing" }),
-    el("strong", { textContent: img.processed ? markText(img.processed) : "Unprocessed" }),
   );
+  // One status line: the same badge as the grid, with who set it and when.
+  const status = el(
+    "p",
+    { className: "status" },
+    el("span", {
+      className: img.processed ? "badge" : "badge todo",
+      textContent: img.processed ? markText(img.processed) : "Unprocessed",
+    }),
+  );
+  detail.append(status);
   if (img.processed) {
     const by = img.processed.by;
     const marker = by.startsWith("agent:") ? grants?.find((g) => g.id === by.slice(6))?.label || by : by;
+    status.append(el("small", { textContent: `by ${marker} · ${fmtDate(img.processed.at)}` }));
     if (img.processed.reason) detail.append(el("p", { textContent: `Reason: ${img.processed.reason}` }));
-    detail.append(el("p", { className: "meta", textContent: `Marked by ${marker} · ${fmtDate(img.processed.at)}` }));
   }
   if (currentRole === "viewer") {
     if (img.note) detail.append(el("small", { textContent: "Note" }), el("p", { className: "note-text", textContent: img.note }));
