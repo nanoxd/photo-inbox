@@ -320,6 +320,8 @@ api.get("/batches", async (c) => {
   const { results } = await c.env.DB.prepare(
     `SELECT b.*, CASE WHEN b.owner_email = ?1 THEN 'owner' ELSE m.role END AS role, ${DELETES_AT} AS deletes_at, ${CLEARS_AT} AS clears_at,
        (SELECT COUNT(*) FROM images i WHERE i.batch_id = b.id AND i.status = 'uploaded' AND i.deleted_at IS NULL) AS uploaded_count,
+       (SELECT COUNT(*) FROM images i WHERE i.batch_id = b.id AND i.status = 'uploaded' AND i.deleted_at IS NULL AND i.processed_at IS NOT NULL) AS processed_count,
+       (SELECT id FROM images i WHERE i.batch_id = b.id AND i.status = 'uploaded' AND i.deleted_at IS NULL ORDER BY position DESC LIMIT 1) AS cover_id,
        (SELECT COUNT(*) FROM images i WHERE i.batch_id = b.id AND i.status = 'pending' AND i.created_at > ?2) AS pending_count,
        (SELECT COUNT(*) FROM images i WHERE i.batch_id = b.id AND i.status = 'pending' AND i.created_at <= ?2) AS failed_count
      FROM batches b LEFT JOIN batch_members m ON m.batch_id = b.id AND m.email = ?1
@@ -328,11 +330,13 @@ api.get("/batches", async (c) => {
      ORDER BY b.updated_at DESC`,
   )
     .bind(c.get("user"), staleBefore(nowIso()))
-    .all<BatchRow & { role: Role; uploaded_count: number; pending_count: number; failed_count: number }>();
+    .all<BatchRow & { role: Role; uploaded_count: number; processed_count: number; cover_id: string | null; pending_count: number; failed_count: number }>();
   return c.json({
     batches: results.map((b) => ({
       ...publicBatch(b, b.role),
       uploadedCount: b.uploaded_count,
+      processedCount: b.processed_count,
+      coverId: b.cover_id,
       pendingCount: b.role === "viewer" ? 0 : b.pending_count,
       failedCount: b.role === "viewer" ? 0 : b.failed_count,
     })),
