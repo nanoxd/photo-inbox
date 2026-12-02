@@ -56,20 +56,26 @@ async function route() {
   photoId = match?.[3];
   page = photoId ? "photo" : match?.[2] || "photos";
   const view = id ? "batch" : location.hash === "#/settings" ? "settings" : location.hash === "#/new" ? "new" : "batches";
-  for (const section of document.querySelectorAll("main > section"))
-    section.hidden = section.id !== `${view}-view` || view === "batch";
+  document.querySelectorAll(":popover-open").forEach((p) => p.hidePopover());
+  $("#new-link").hidden = true;
+  $("#new-link-url").value = "";
+  newLinkInstructions = "";
+  if (id) {
+    // Keep the current screen until the batch can be drawn: at once from its last
+    // response, which the refresh below then brings up to date, or else once it loads.
+    const cached = batchCache.get(id);
+    if (cached) renderBatch(cached, true);
+    await loadBatch(!cached);
+    return;
+  }
+  for (const section of document.querySelectorAll("main > section")) section.hidden = section.id !== `${view}-view`;
   $("#back").textContent = view === "batches" ? "Photo Inbox" : "‹ Batches";
   $("#back").classList.toggle("brand", view === "batches");
   $("#back").href = "#";
   $("#settings-link").hidden = view !== "batches";
   $("#role").hidden = true;
-  document.querySelectorAll(":popover-open").forEach((p) => p.hidePopover());
-  $("#new-link").hidden = true;
-  $("#new-link-url").value = "";
-  newLinkInstructions = "";
   window.scrollTo(0, 0);
-  if (id) await loadBatch(true);
-  else if (view !== "new") await loadBatches();
+  if (view !== "new") await loadBatches();
 }
 
 let ownedBatches = [];
@@ -117,13 +123,20 @@ async function loadBatches() {
   }
 }
 
+/** The last response for each batch opened, so switching its tabs or coming back to it draws at once. */
+const batchCache = new Map();
 let lastLoad = 0;
 async function loadBatch(navigating = false) {
   const id = currentBatchId;
   if (!id) return;
   const load = ++lastLoad;
-  const { batch, images: result, grants, members, shareRoles } = await api(`/batches/${id}`);
+  const data = await api(`/batches/${id}`);
+  batchCache.set(id, data);
   if (id !== currentBatchId || load !== lastLoad) return;
+  renderBatch(data, navigating);
+}
+
+function renderBatch({ batch, images: result, grants, members, shareRoles }, navigating) {
   images = result;
   currentRole = batch.role;
   const isOwner = batch.role === "owner";
@@ -170,11 +183,14 @@ async function loadBatch(navigating = false) {
   }
   renderImages(grants);
   renderQueue();
-  $("#batch-view").hidden = false;
   if (isOwner) {
     renderGrants(grants);
     renderMembers(members, batch.ownerEmail);
   }
+  for (const section of document.querySelectorAll("main > section")) section.hidden = section.id !== "batch-view";
+  $("#back").classList.remove("brand");
+  $("#settings-link").hidden = true;
+  if (navigating) window.scrollTo(0, 0);
 }
 
 function renderImages(grants) {
@@ -623,10 +639,12 @@ for (const input of [$("#camera-input"), $("#file-input")]) {
 $("#edit-batch").addEventListener("submit", async (e) => {
   e.preventDefault();
   if (!currentBatchId || currentRole === "viewer") return;
-  await api(`/batches/${currentBatchId}`, {
+  const { batch } = await api(`/batches/${currentBatchId}`, {
     method: "PATCH",
     body: JSON.stringify({ title: $("#batch-title").value, notes: $("#batch-notes").value }),
   });
+  // The batch page is drawn from the cached response first, so it must already show the saved name.
+  Object.assign(batchCache.get(batch.id).batch, batch);
   location.hash = batchUrl();
 });
 
