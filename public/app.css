@@ -140,14 +140,12 @@ button,
   font-weight: 620;
   min-height: 44px;
 }
-.link,
-.danger {
-  background: transparent;
-}
 .link {
+  background: transparent;
   color: var(--blue);
 }
 .danger {
+  background: #3d2427;
   color: var(--bad);
 }
 .primary {
@@ -341,7 +339,15 @@ form.note button {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  align-items: center;
+  margin-bottom: 8px;
+}
+.detail-actions > * {
+  flex: 1 1 auto;
+  justify-content: center;
+  white-space: nowrap;
+}
+.detail-actions + .detail-actions {
+  margin-top: 24px;
 }
 .queue li {
   display: grid;
