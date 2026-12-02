@@ -33,13 +33,14 @@ Signing in through Access only proves who you are. The Access policy is the sign
 | Remove themselves from a shared batch | — | ✓ | 404 |
 
 * New batches are private. The owner shares a batch by entering a person's email address, and that person sees it after signing in with the same address (compared case-insensitively). Removing them takes effect on their next request.
-* Anyone the batch is shared with can delete any photo in it, including the owner's. Deleted photos go to the batch's trash (see below).
+* New shares default to **Can edit** in the form and API. Existing shared people keep edit access. The owner can explicitly choose **Can view** for previews, notes, and processing status only. Viewers cannot access originals, uploads, trash, or management controls, and can remove themselves from a batch.
+* Editors can remove any photo in the batch, including the owner's. Removed photos go to the batch's trash (see below).
 * Access service tokens carry no email, so they cannot use the app.
 * Agent links are separate, explicit grants on one batch and do not depend on membership (see below).
 
 ### Processed mark
 
-Each photo has an optional processed mark (`processed: { at, by }` or `null`), so a person or an agent working through a batch item by item can track where it is. `by` is the person's email, or `agent:<link id>` for an agent link. Setting it again keeps the first time and marker, so retries are safe. The mark is shared state: everyone on the batch, and every agent link allowed to mark, sees and can change the same mark.
+Each photo has an optional processed mark (`processed: { at, by }` or `null`), so a person or an agent working through a batch item by item can track where it is. `by` is the person's email, or `agent:<link id>` for an agent link. Setting it again keeps the first time and marker, so retries are safe. Viewers can see the mark; owners, editors, and agent links allowed to mark can change it.
 
 * People on the batch: the **Mark processed** / **Unmark** button on each photo (`PUT` / `DELETE /api/images/:id/processed`).
 * Agents: through an agent link that allows it. **Let the agent mark photos processed** is ticked by default when creating a link (the API's `allowMarkProcessed` defaults to `true`); untick it, or send `false`, for a read-only link. A link that allows it has `access.canMarkProcessed: true` and a `processedUrl` per image; `PUT` marks, `DELETE` clears. That is the link's only write. Read-only links get `403` for it.
@@ -58,7 +59,7 @@ A batch with no photos outside the trash (an incomplete upload counts as a photo
 
 ### Trash
 
-Deleting an uploaded photo, by the owner or a shared person, moves it to the batch's trash. Trashed photos disappear from agent manifests and image URLs and cannot be marked, but people on the batch still see them in a **Trash** section and can **Restore** them (`POST /api/images/:id/restore`). Selecting the same photo again also restores it.
+Deleting an uploaded photo moves it to the batch’s **Trash**. It disappears from viewers’ previews and agent manifests and cannot be marked. Owners and editors can **Restore** it (`POST /api/images/:id/restore`). Selecting the same photo again also restores it.
 
 The trash empties itself: as soon as at least one photo remains and every remaining photo is uploaded and marked processed, the trashed photos and their stored files (original and JPEG) are permanently deleted. Otherwise each trashed photo is permanently deleted, with its stored files, 14 days after it was trashed, even if the batch is not processed; the hourly scheduled job does this, so it can happen up to an hour later. Each trashed photo shows when it will be deleted, and restoring it stops the clock. An incomplete upload counts as unprocessed for 24 hours; after that it shows as **failed** and no longer keeps the trash, the same as a discarded upload (the hourly job purges trash that only a stale upload was holding). Its tile stays, so the photo can be selected again to finish it, or discarded. A batch whose photos are all in the trash keeps them. Clearing a mark afterwards does not bring purged photos back. Incomplete uploads are discarded immediately instead of going to the trash. Deleting the whole batch (owner only) still removes everything at once.
 

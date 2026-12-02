@@ -329,7 +329,27 @@ describe("per-user isolation and sharing", () => {
     expect(mine.grants[0].active).toBe(true);
   });
 
-  it("lets a person the batch is shared with edit the batch and its photos, but not delete or share it", async () => {
+  it("gives a viewer live previews and processing status without granting edits or originals", async () => {
+    const batch = await aliceBatch();
+    const path = `/api/batches/${batch.batchId}`;
+    await call(`${path}/members`, { method: "POST", body: JSON.stringify({ email: BOB, role: "viewer" }) }, ALICE);
+    // Omitting the role defaults only a new share; it must not promote an existing viewer.
+    const repeated = await json(await call(`${path}/members`, { method: "POST", body: JSON.stringify({ email: BOB }) }, ALICE));
+    expect(repeated.body.member.role).toBe("viewer");
+    expect(await statuses(BOB, batch)).toEqual({ get: 200, preview: 200, original: 403, patch: 403, upload: 403,
+      complete: 403, deleteImage: 403, createGrant: 403, revokeGrant: 404, addMember: 403, deleteBatch: 403 });
+    expect((await call(`/api/images/${batch.imageId}/processed`, { method: "PUT" }, BOB)).status).toBe(403);
+    const view = (await json(await call(path, {}, BOB))).body;
+    expect(view.images.map((img: any) => img.id)).toEqual([batch.imageId]);
+    expect(view.members).toBeNull();
+    expect(view.grants).toBeNull();
+    await call(`/api/images/${batch.imageId}`, { method: "DELETE" }, ALICE);
+    expect((await json(await call(path, {}, BOB))).body.images).toEqual([]);
+    expect((await call(`/api/images/${batch.imageId}/preview`, {}, BOB)).status).toBe(404);
+    expect((await call(`/api/images/${batch.imageId}/restore`, { method: "POST" }, BOB)).status).toBe(404);
+  });
+
+  it("defaults new shares to editor without granting owner permissions", async () => {
     const alice = await aliceBatch();
     const added = await json(await call(`/api/batches/${alice.batchId}/members`, { method: "POST", body: JSON.stringify({ email: " Bob@FDP.io " }) }, ALICE));
     expect(added).toEqual({ status: 201, body: { member: { email: BOB, role: "editor" } } });

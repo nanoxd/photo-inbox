@@ -82,6 +82,12 @@ async function loadBatch() {
   if (id !== currentBatchId) return;
   currentRole = batch.role;
   const isOwner = batch.role === "owner";
+  const readOnly = batch.role === "viewer";
+  $(".pickers").hidden = readOnly;
+  $("#batch-title").readOnly = readOnly;
+  $("#batch-notes").readOnly = readOnly;
+  $("#queue-summary").hidden = readOnly;
+  $("#queue").hidden = readOnly;
   for (const node of document.querySelectorAll("[data-owner-only]")) node.hidden = !isOwner;
   $("#member-actions").hidden = isOwner;
   $("#deletes-at").hidden = !batch.deletesAt;
@@ -93,7 +99,7 @@ async function loadBatch() {
     ? `This batch is empty. It will be deleted on ${fmtDate(batch.clearsAt)} unless a photo is added before then.`
     : "";
   $("#shared-by").hidden = isOwner;
-  $("#shared-by").textContent = isOwner ? "" : `Shared with you by ${batch.ownerEmail}`;
+  $("#shared-by").textContent = isOwner ? "" : `Shared with you by ${batch.ownerEmail} · ${readOnly ? "Can view" : "Can edit"}`;
   $("#batch-title").value = batch.title;
   $("#batch-notes").value = batch.notes;
   renderImages(images);
@@ -142,11 +148,11 @@ function renderImages(images) {
         "div",
         { className: "caption" },
         el("span", { textContent: `${img.position}. ${img.filename}`, title: `${img.filename} · ${fmtBytes(img.bytes)}` }),
-        el("button", { type: "button", textContent: "Delete", onclick: () => deleteImage(img) }),
+        currentRole === "viewer" ? null : el("button", { type: "button", textContent: "Delete", onclick: () => deleteImage(img) }),
       ),
       el(
         "div",
-        { className: "caption actions" },
+        { className: "caption actions", hidden: currentRole === "viewer" },
         el("button", {
           type: "button",
           textContent: img.processed ? "Unmark" : "Mark processed",
@@ -186,7 +192,7 @@ function renderMembers(members) {
       el(
         "li",
         {},
-        el("div", {}, el("strong", { textContent: m.email }), el("div", { className: "meta", textContent: `Can edit photos · added ${fmtDate(m.addedAt)}` })),
+        el("div", {}, el("strong", { textContent: m.email }), el("div", { className: "meta", textContent: `${m.role === "viewer" ? "Can view" : "Can edit"} · added ${fmtDate(m.addedAt)}` })),
         el("button", { type: "button", className: "danger", textContent: "Remove", onclick: () => removeMember(m.email) }),
       ),
     ),
@@ -501,7 +507,7 @@ $("#copy-link").addEventListener("click", async () => {
 $("#new-member").addEventListener("submit", async (e) => {
   e.preventDefault();
   const form = e.target;
-  await api(`/batches/${currentBatchId}/members`, { method: "POST", body: JSON.stringify({ email: form.email.value }) });
+  await api(`/batches/${currentBatchId}/members`, { method: "POST", body: JSON.stringify({ email: form.email.value, role: form.elements.role.value }) });
   form.reset();
   await loadBatch();
 });
