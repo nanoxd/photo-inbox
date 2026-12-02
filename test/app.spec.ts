@@ -211,6 +211,7 @@ describe("agent links", () => {
     const manifest = (await res.json()) as any;
     expect(manifest.schema).toBe("photo-inbox.manifest.v1");
     expect(manifest.batch.title).toBe("Donations");
+    expect(manifest.access).toMatchObject({ label: "spreadsheet agent", markedBy: `agent:${grant.grant.id}` });
     expect(manifest.images.map((i: any) => [i.index, i.id, i.filename])).toEqual([
       [0, a.image.id, "IMG_A.JPG"],
       [1, b.image.id, "IMG_B.JPG"],
@@ -681,11 +682,13 @@ describe("processed mark", () => {
     expect((await call(`${roBase}/images/${a}/processed`, { method: "PUT" })).status).toBe(403);
 
     const m = (await json(await call(agentPath(marker.manifestUrl)))).body;
-    expect(m.access).toMatchObject({ readOnly: false, canMarkProcessed: true });
+    expect(m.access).toMatchObject({ readOnly: false, canMarkProcessed: true, markedBy: `agent:${marker.grant.id}`, label: "" });
     const url = new URL(m.images[1].processedUrl).pathname;
     expect(url).toBe(`${agentPath(marker.manifestUrl).replace("/manifest.json", "")}/images/${b}/processed`);
     const put = await json(await call(url, { method: "PUT" }));
-    expect(put).toMatchObject({ status: 200, body: { id: b, processed: { by: `agent:${marker.grant.id}` } } });
+    expect(put).toMatchObject({ status: 200, body: { id: b, processed: { by: m.access.markedBy } } });
+    // Another link sees the mark as someone else's.
+    expect(ro.access.markedBy).not.toBe(m.access.markedBy);
     expect(await processedIn(readOnly.manifestUrl)).toEqual({ [a]: null, [b]: `agent:${marker.grant.id}` });
     // The owner sees who marked it.
     const view = (await json(await call(`/api/batches/${batchId}`, {}, ALICE))).body;

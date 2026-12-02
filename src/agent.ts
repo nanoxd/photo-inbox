@@ -4,7 +4,7 @@ import { DERIVATIVE_MAX_EDGE, ensureDerivative } from "./derivative";
 import { type ImageRow, setProcessed } from "./api";
 import { type AppEnv, nowIso, sha256Hex } from "./util";
 
-type Grant = { id: string; batch_id: string; include_originals: number; can_mark_processed: number; expires_at: string; revoked_at: string | null };
+type Grant = { id: string; batch_id: string; label: string; include_originals: number; can_mark_processed: number; expires_at: string; revoked_at: string | null };
 type Vars = { grant: Grant };
 
 /**
@@ -39,7 +39,7 @@ const NO_STORE = {
 agent.use("/:token/*", async (c, next) => {
   const token = c.req.param("token");
   const grant = /^pi_[A-Za-z0-9_-]{43}$/.test(token)
-    ? await c.env.DB.prepare("SELECT id, batch_id, include_originals, can_mark_processed, expires_at, revoked_at FROM grants WHERE token_hash = ?")
+    ? await c.env.DB.prepare("SELECT id, batch_id, label, include_originals, can_mark_processed, expires_at, revoked_at FROM grants WHERE token_hash = ?")
         .bind(await sha256Hex(token))
         .first<Grant>()
     : null;
@@ -116,6 +116,9 @@ agent.get("/:token/manifest.json", async (c) => {
       canMarkProcessed: grant.can_mark_processed === 1,
       expiresAt: grant.expires_at,
       originalsIncluded: grant.include_originals === 1,
+      // This link's own marks carry this value in processed.by, so the agent can tell them from others'.
+      markedBy: `agent:${grant.id}`,
+      label: grant.label,
     },
     // Whole batch, whatever the filters.
     counts: { total: counts!.total, processed: counts!.processed, unprocessed: counts!.total - counts!.processed },
@@ -148,7 +151,7 @@ agent.get("/:token/manifest.json", async (c) => {
         "urls.image is a JPEG with EXIF, XMP and IPTC metadata removed, rotated upright and scaled to fit 2048px. Drop ?compact=1 for per-photo details such as sizes and checksums.",
         "URLs embed this link's token; they stop working when the link expires or is revoked (410 link_expired or link_revoked). Processed marks are kept. The owner can extend an expired link, which keeps these URLs, or create a new one; either way, resume where this one stopped.",
         "A photo removed from the batch after this manifest was fetched returns 410 photo_removed, or 404 once it is permanently deleted: skip it. An image error with retryable false (status 422) will not succeed on retry; one with retryable true (502) may succeed on a later try, so retry a few times, then skip it.",
-        "processed is shared state: people on the batch and other agent links can set or clear it. When access.canMarkProcessed is true, PUT the processed URL after finishing a photo (retries are safe) and DELETE it to undo.",
+        "processed is shared state: people on the batch and other agent links can set or clear it. When access.canMarkProcessed is true, PUT the processed URL after finishing a photo (retries are safe) and DELETE it to undo. Marks this link sets have processed.by equal to access.markedBy.",
       ],
     });
   }
@@ -190,7 +193,7 @@ agent.get("/:token/manifest.json", async (c) => {
       "image.url is a JPEG with EXIF, XMP and IPTC metadata removed, rotated upright and scaled to fit 2048px.",
       "URLs embed this link's token; they stop working when the link expires or is revoked (410 link_expired or link_revoked). Processed marks are kept. The owner can extend an expired link, which keeps these URLs, or create a new one; either way, resume where this one stopped.",
       "A photo removed from the batch after this manifest was fetched returns 410 photo_removed, or 404 once it is permanently deleted: skip it. An image error with retryable false (status 422) will not succeed on retry; one with retryable true (502) may succeed on a later try, so retry a few times, then skip it.",
-      "processed is shared state: people on the batch and other agent links can set or clear it. When access.canMarkProcessed is true, PUT processedUrl after finishing a photo (retries are safe) and DELETE it to undo.",
+      "processed is shared state: people on the batch and other agent links can set or clear it. When access.canMarkProcessed is true, PUT processedUrl after finishing a photo (retries are safe) and DELETE it to undo. Marks this link sets have processed.by equal to access.markedBy.",
     ],
   });
 });

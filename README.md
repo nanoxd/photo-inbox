@@ -79,7 +79,11 @@ Creating a link returns `https://<host>/a/<token>/manifest.json` exactly once. O
 {
   "schema": "photo-inbox.manifest.v1",
   "batch": { "id": "bat_…", "title": "Garage donations", "notes": "…" },
-  "access": { "readOnly": false, "canMarkProcessed": true, "expiresAt": "…", "originalsIncluded": false },
+  "access": {
+    "readOnly": false, "canMarkProcessed": true, "expiresAt": "…", "originalsIncluded": false,
+    "markedBy": "agent:grt_…",  // processed.by on marks this link sets
+    "label": "Spreadsheet agent"
+  },
   "counts": { "total": 2, "processed": 0, "unprocessed": 2 },  // whole batch, whatever the filters
   "imageCount": 2,              // images in this response
   "next": null,                 // URL of the next page with the same filters, or null
