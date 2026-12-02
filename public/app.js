@@ -38,6 +38,9 @@ let photoId = null;
 let undoId = null;
 /** Unsaved photo notes by image id, so a redraw does not lose them. */
 const noteDrafts = new Map();
+// iPhone camera captures all arrive named image.jpg, so the app names photos by their place in
+// the batch, the same number agents see as position. The original filename is kept for downloads.
+const photoName = (img) => `Photo ${img.position}`;
 const markText = (mark) => (mark.outcome === "skipped" ? "↷ Skipped" : "✓ Processed");
 const roleName = { owner: "Owner", editor: "Can edit", viewer: "Can view" };
 const shortDate = (iso) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
@@ -208,7 +211,7 @@ function renderImages(grants) {
         el(
           "div",
           {},
-          el("strong", { textContent: img.filename }),
+          el("strong", { textContent: photoName(img) }),
           el("small", { textContent: `Deletes by ${shortDate(img.trashed.expiresAt)}` }),
         ),
         action("Restore", () => restoreImage(img)),
@@ -236,7 +239,7 @@ function renderImages(grants) {
           { href: batchUrl(`photo/${img.id}`) },
           preview(img.id),
           img.processed ? el("span", { className: "badge", textContent: markText(img.processed) }) : null,
-          el("small", { textContent: img.filename }),
+          el("small", { textContent: photoName(img) }),
         ),
       ),
     ),
@@ -253,7 +256,8 @@ function renderImages(grants) {
   // A reload (an upload finishing, say) redraws this screen; keep the note being typed and its cursor.
   const typing = document.activeElement?.id === "photo-note" && [document.activeElement.selectionStart, document.activeElement.selectionEnd];
   detail.replaceChildren(
-    el("h1", { textContent: img.filename }),
+    el("h1", { textContent: photoName(img) }),
+    el("p", { className: "meta", textContent: `${img.filename} · uploaded ${new Date(img.uploadedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` }),
     preview(img.id, "hero"),
     el("small", { textContent: "Processing" }),
     el("strong", { textContent: img.processed ? markText(img.processed) : "Unprocessed" }),
@@ -376,7 +380,7 @@ async function toggleProcessed(img) {
 }
 
 async function skipImage(img) {
-  const reason = prompt(`Why skip ${img.filename}? It will count as handled.`)?.trim();
+  const reason = prompt(`Why skip ${photoName(img)}? It will count as handled.`)?.trim();
   if (!reason) return;
   await api(`/images/${img.id}/processed`, { method: "PUT", body: JSON.stringify({ outcome: "skipped", reason }) });
   await loadBatch();
@@ -386,7 +390,7 @@ async function deleteImage(img) {
   const message =
     img.status === "pending"
       ? `Discard the incomplete upload of ${img.filename}?`
-      : `Move ${img.filename} to the trash? You can restore it for 14 days, or until every remaining photo is marked processed (skipped photos don't count).`;
+      : `Move ${photoName(img)} to the trash? You can restore it for 14 days, or until every remaining photo is marked processed (skipped photos don't count).`;
   if (!confirm(message)) return;
   await api(`/images/${img.id}`, { method: "DELETE" });
   if (img.status === "uploaded") undoId = img.id;
@@ -419,7 +423,7 @@ async function revokeGrant(g) {
 // returns the same image row instead of creating a duplicate. A file only shows
 // as done after the server has verified the object in R2.
 
-/** @type {Array<{file: File, batchId: string, clientId: string, state: string, loaded: number, attempts: number, error?: string, imageId?: string, xhr?: XMLHttpRequest, node?: HTMLElement}>} */
+/** @type {Array<{file: File, batchId: string, clientId: string, state: string, loaded: number, attempts: number, error?: string, imageId?: string, name?: string, xhr?: XMLHttpRequest, node?: HTMLElement}>} */
 const queue = [];
 let active = 0;
 
@@ -483,6 +487,7 @@ async function upload(item) {
       }),
     });
     item.imageId = image.id;
+    item.name = photoName(image);
     item.duplicate = duplicate;
     if (target) {
       await put(item, target);
@@ -571,7 +576,7 @@ function renderQueue() {
       el(
         "li",
         {},
-        el("strong", { textContent: img.filename }),
+        el("strong", { textContent: `${photoName(img)} · ${img.filename}` }),
         " ",
         el("span", {
           className: img.uploadFailed ? "failed" : "attention",
@@ -605,7 +610,7 @@ function renderQueue() {
         return el(
           "li",
           {},
-          el("span", { textContent: `${q.file.name} · ${fmtBytes(q.file.size)}` }),
+          el("span", { textContent: `${q.name ?? q.file.name} · ${fmtBytes(q.file.size)}` }),
           el(
             "span",
             { className: `state-${q.state}`, title: q.error ?? "" },
