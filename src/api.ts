@@ -1,4 +1,5 @@
 import { Hono, type Context } from "hono";
+import { agentInstructions } from "./agent";
 import { ensureDerivative } from "./derivative";
 import { deletePrefix, objectSha256, originalKey, uploadTarget } from "./storage";
 import { type AppEnv, MAX_UPLOAD_BYTES, isLocalHost, newId, newToken, normalizeContentType, nowIso, sha256Hex } from "./util";
@@ -649,7 +650,13 @@ api.post("/batches/:id/grants", async (c) => {
     .run();
   const origin = new URL(c.req.url).origin;
   // The token is returned exactly once; only its hash is stored.
-  return c.json({ grant: publicGrant(grant), token, manifestUrl: `${origin}/a/${token}/manifest.json` }, 201);
+  const manifestUrl = `${origin}/a/${token}/manifest.json`;
+  const instructions = agentInstructions(manifestUrl, {
+    canMarkProcessed: grant.can_mark_processed === 1,
+    includeOriginals: grant.include_originals === 1,
+    expiresAt: grant.expires_at,
+  });
+  return c.json({ grant: publicGrant(grant), token, manifestUrl, instructions }, 201);
 });
 
 /**

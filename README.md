@@ -105,6 +105,8 @@ Add `?compact=1` for a manifest small enough to read into a model's context: eac
 
 Errors an agent should handle: `410 link_expired` / `link_revoked` (the message says marks already set are kept; the owner can extend an expired link, which keeps its URLs, or create a new one), `410 photo_removed` for a photo moved to the trash after the manifest was fetched (skip it), and for a JPEG that cannot be made, `422` with `retryable: false` (a missing or oversized original) or `502` with `retryable: true` (a conversion error).
 
+Creating a link also returns `instructions`, plain text that tells an agent what the link allows and how to work through the batch: read the notes, skip photos already marked, download each JPEG, mark it, and what to do on 410. The UI's **Copy agent instructions** button copies it. The same text is served at the link's root, `https://<host>/a/<token>/`, so an agent given only the link can read how to use it.
+
 Originals keep all camera metadata, including GPS location. They are served only when the link was created with **Include originals**.
 
 ### iPhone formats (HEIC)

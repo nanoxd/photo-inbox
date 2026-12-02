@@ -65,6 +65,7 @@ async function route() {
   document.querySelectorAll(":popover-open").forEach((p) => p.hidePopover());
   $("#new-link").hidden = true;
   $("#new-link-url").value = "";
+  newLinkInstructions = "";
   window.scrollTo(0, 0);
   if (id) await loadBatch(true);
   else if (view !== "new") await loadBatches();
@@ -618,7 +619,7 @@ $("#new-grant").addEventListener("submit", async (e) => {
   e.preventDefault();
   const form = e.target;
   const id = currentBatchId;
-  const { manifestUrl } = await api(`/batches/${id}/grants`, {
+  const { manifestUrl, instructions } = await api(`/batches/${id}/grants`, {
     method: "POST",
     body: JSON.stringify({
       label: form.label.value,
@@ -631,8 +632,15 @@ $("#new-grant").addEventListener("submit", async (e) => {
   form.reset();
   $("#grant-dialog").hidePopover();
   $("#new-link-url").value = manifestUrl;
+  newLinkInstructions = instructions;
   $("#new-link").hidden = false;
   await loadBatch();
+});
+let newLinkInstructions = "";
+$("#copy-instructions").addEventListener("click", async () => {
+  await navigator.clipboard.writeText(newLinkInstructions);
+  $("#copy-instructions").textContent = "Copied";
+  setTimeout(() => ($("#copy-instructions").textContent = "Copy agent instructions"), 1500);
 });
 $("#copy-link").addEventListener("click", async () => {
   await navigator.clipboard.writeText($("#new-link-url").value);

@@ -46,6 +46,49 @@ agent.use("/:token/*", async (c, next) => {
   for (const [k, v] of Object.entries(NO_STORE)) c.res.headers.set(k, v);
 });
 
+/**
+ * Plain-text instructions for an agent handed this link: what the link allows
+ * and how to work through the batch. Served at the link's root and returned
+ * when the link is created, so the owner can paste it to an agent as is.
+ */
+export function agentInstructions(manifestUrl: string, access: { canMarkProcessed: boolean; includeOriginals: boolean; expiresAt: string }) {
+  const lines = [
+    "Photo Inbox agent link",
+    "",
+    `Manifest (JSON): ${manifestUrl}`,
+    `This link expires at ${access.expiresAt}. It ${access.canMarkProcessed ? "can read the batch and mark photos processed" : "is read-only"}; it cannot upload, delete or move photos.`,
+    "",
+    "How to work through the batch:",
+    "1. GET the manifest. batch.notes says what the owner wants done. images lists the photos in upload order; key on images[].id.",
+    "2. Skip photos whose processed is not null: someone already handled them.",
+    "3. For each remaining photo, GET image.url: a JPEG up to 2048px with location metadata removed.",
+    access.includeOriginals
+      ? "   original.url has the unchanged original, including GPS location."
+      : "   Originals are not shared with this link.",
+    access.canMarkProcessed
+      ? "4. After finishing a photo, PUT its processedUrl (no body). Retries are safe. DELETE it to undo. Re-fetch the manifest to resume after a restart."
+      : "4. This link cannot mark photos processed; keep track of finished ids yourself.",
+    "",
+    "Errors: 410 link_expired or link_revoked means stop and ask the owner for a new link; processed marks already set are kept. 404 for one photo means it was removed from the batch; skip it.",
+    "Every URL contains this link's secret token. Do not write image URLs into shared documents.",
+  ];
+  return lines.join("\n") + "\n";
+}
+
+// The redirect reveals nothing; the instructions page checks the link.
+agent.get("/:token", (c) => c.redirect(`${c.req.path}/`, 301));
+
+agent.get("/:token/", (c) => {
+  const grant = c.get("grant");
+  const manifestUrl = `${new URL(c.req.url).origin}/a/${c.req.param("token")}/manifest.json`;
+  const text = agentInstructions(manifestUrl, {
+    canMarkProcessed: grant.can_mark_processed === 1,
+    includeOriginals: grant.include_originals === 1,
+    expiresAt: grant.expires_at,
+  });
+  return c.text(text, 200, { "Content-Type": "text/plain; charset=utf-8" });
+});
+
 agent.get("/:token/manifest.json", async (c) => {
   const grant = c.get("grant");
   const batch = await c.env.DB.prepare("SELECT id, title, notes, created_at, updated_at FROM batches WHERE id = ?")
