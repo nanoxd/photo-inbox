@@ -30,9 +30,11 @@ agent.use("/:token/*", async (c, next) => {
         .bind(await sha256Hex(token))
         .first<Grant>()
     : null;
-  if (!grant) return c.json({ error: "invalid_link" }, 404, NO_STORE);
-  if (grant.revoked_at) return c.json({ error: "link_revoked" }, 410, NO_STORE);
-  if (grant.expires_at <= nowIso()) return c.json({ error: "link_expired" }, 410, NO_STORE);
+  if (!grant) return c.json({ error: "invalid_link", message: "This link does not exist, or its batch was deleted." }, 404, NO_STORE);
+  // Marks this link set stay on the photos, so work can resume with a new link from the batch owner.
+  const resume = "Processed marks already set are kept; ask the batch owner for a new link to continue.";
+  if (grant.revoked_at) return c.json({ error: "link_revoked", message: `The batch owner revoked this link. ${resume}` }, 410, NO_STORE);
+  if (grant.expires_at <= nowIso()) return c.json({ error: "link_expired", expiredAt: grant.expires_at, message: `This link expired. ${resume}` }, 410, NO_STORE);
   c.set("grant", grant);
   c.executionCtx.waitUntil(c.env.DB.prepare("UPDATE grants SET last_used_at = ? WHERE id = ?").bind(nowIso(), grant.id).run());
   await next();
@@ -81,7 +83,8 @@ agent.get("/:token/manifest.json", async (c) => {
       notes: [
         "Images are listed in upload order. Replace {id} in a urls template with an image id to get its URL; a null template means this link does not allow it.",
         "urls.image is a JPEG with EXIF, XMP and IPTC metadata removed, rotated upright and scaled to fit 2048px. Drop ?compact=1 for per-photo details such as sizes and checksums.",
-        "URLs embed this link's token; they stop working when the link expires or is revoked.",
+        "URLs embed this link's token; they stop working when the link expires or is revoked (410 link_expired or link_revoked). Processed marks are kept, so a new link can resume where this one stopped.",
+        "A photo removed from the batch after this manifest was fetched returns 410 photo_removed: skip it. An image error with retryable false (status 422) will not succeed on retry.",
         "processed is shared state: people on the batch and other agent links can set or clear it. When access.canMarkProcessed is true, PUT the processed URL after finishing a photo (retries are safe) and DELETE it to undo.",
       ],
     });
@@ -121,17 +124,23 @@ agent.get("/:token/manifest.json", async (c) => {
     notes: [
       "Images are listed in upload order (index 0 first). Image ids are stable for the life of the batch.",
       "image.url is a JPEG with EXIF, XMP and IPTC metadata removed, rotated upright and scaled to fit 2048px.",
-      "URLs embed this link's token; they stop working when the link expires or is revoked.",
+      "URLs embed this link's token; they stop working when the link expires or is revoked (410 link_expired or link_revoked). Processed marks are kept, so a new link can resume where this one stopped.",
+      "A photo removed from the batch after this manifest was fetched returns 410 photo_removed: skip it. An image error with retryable false (status 422) will not succeed on retry.",
       "processed is shared state: people on the batch and other agent links can set or clear it. When access.canMarkProcessed is true, PUT processedUrl after finishing a photo (retries are safe) and DELETE it to undo.",
     ],
   });
 });
 
 agent.get("/:token/images/:file{img_[0-9a-f]{32}\\.jpg}", async (c) => {
-  const image = await batchImage(c.env, c.get("grant"), c.req.param("file").slice(0, -4));
-  if (!image) return c.json({ error: "not_found" }, 404);
+  const id = c.req.param("file").slice(0, -4);
+  const image = await batchImage(c.env, c.get("grant"), id);
+  if (!image) return missing(c.env, c.get("grant"), id);
   const result = await ensureDerivative(c.env, image);
-  if ("error" in result) return c.json(result, 502);
+  if ("error" in result) {
+    // Only a conversion error might pass on a later try; a missing or oversized original never will.
+    const retryable = result.error === "conversion_failed";
+    return c.json({ ...result, retryable }, retryable ? 502 : 422);
+  }
   const object = await c.env.PHOTOS.get(result.key);
   if (!object) return c.json({ error: "not_found" }, 404);
   return new Response(object.body, {
@@ -143,7 +152,7 @@ agent.get("/:token/images/:id/original", async (c) => {
   const grant = c.get("grant");
   if (grant.include_originals !== 1) return c.json({ error: "originals_not_shared" }, 403);
   const image = await batchImage(c.env, grant, c.req.param("id"));
-  if (!image) return c.json({ error: "not_found" }, 404);
+  if (!image) return missing(c.env, grant, c.req.param("id"));
   const object = await c.env.PHOTOS.get(image.original_key);
   if (!object) return c.json({ error: "not_found" }, 404);
   return new Response(object.body, {
@@ -155,7 +164,7 @@ agent.on(["PUT", "DELETE"], "/:token/images/:id/processed", async (c) => {
   const grant = c.get("grant");
   if (grant.can_mark_processed !== 1) return c.json({ error: "read_only_link" }, 403);
   const image = await setProcessed(c.env, grant.batch_id, c.req.param("id"), c.req.method === "PUT" ? `agent:${grant.id}` : null);
-  if (!image) return c.json({ error: "not_found" }, 404);
+  if (!image) return missing(c.env, grant, c.req.param("id"));
   return c.json({ id: image.id, processed: image.processed_at ? { at: image.processed_at, by: image.processed_by } : null });
 });
 
@@ -163,6 +172,17 @@ agent.all("*", (c) => c.json({ error: "not_found" }, 404, NO_STORE));
 
 /** Suggests the photo's own filename to clients that save the download. */
 const inlineName = (filename: string) => `inline; filename="${filename.replace(/[^\w.-]/g, "_")}"`;
+
+/**
+ * 410 for a photo someone moved to the trash, so an agent can skip it rather
+ * than treat it as an error; 404 for anything else.
+ */
+async function missing(env: AppEnv, grant: Grant, imageId: string) {
+  const trashed = await env.DB.prepare("SELECT 1 FROM images WHERE id = ? AND batch_id = ? AND deleted_at IS NOT NULL").bind(imageId, grant.batch_id).first();
+  return trashed
+    ? Response.json({ error: "photo_removed", message: "Someone on the batch moved this photo to the trash. Skip it." }, { status: 410 })
+    : Response.json({ error: "not_found" }, { status: 404 });
+}
 
 function batchImage(env: AppEnv, grant: Grant, imageId: string) {
   return env.DB.prepare("SELECT * FROM images WHERE id = ? AND batch_id = ? AND status = 'uploaded' AND deleted_at IS NULL").bind(imageId, grant.batch_id).first<ImageRow>();
