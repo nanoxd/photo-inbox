@@ -49,8 +49,7 @@ agent.get("/:token/manifest.json", async (c) => {
     .bind(batch.id)
     .all<ImageRow>();
   const base = `${new URL(c.req.url).origin}/a/${c.req.param("token")}`;
-  return c.json({
-    schema: "photo-inbox.manifest.v1",
+  const head = {
     generatedAt: nowIso(),
     batch: { id: batch.id, title: batch.title, notes: batch.notes, createdAt: batch.created_at, updatedAt: batch.updated_at },
     access: {
@@ -60,6 +59,36 @@ agent.get("/:token/manifest.json", async (c) => {
       originalsIncluded: grant.include_originals === 1,
     },
     imageCount: results.length,
+  };
+  if (c.req.query("compact") === "1") {
+    // Small enough to read into a model's context: the per-photo URLs and
+    // constant fields are stated once as templates instead of on every photo.
+    return c.json({
+      schema: "photo-inbox.manifest.compact.v1",
+      ...head,
+      urls: {
+        image: `${base}/images/{id}.jpg`,
+        original: grant.include_originals === 1 ? `${base}/images/{id}/original` : null,
+        processed: grant.can_mark_processed === 1 ? `${base}/images/{id}/processed` : null,
+      },
+      image: { contentType: "image/jpeg", maxEdge: DERIVATIVE_MAX_EDGE, locationMetadata: "removed" },
+      images: results.map((img) => ({
+        id: img.id,
+        position: img.position,
+        filename: img.filename,
+        processed: img.processed_at ? { at: img.processed_at, by: img.processed_by } : null,
+      })),
+      notes: [
+        "Images are listed in upload order. Replace {id} in a urls template with an image id to get its URL; a null template means this link does not allow it.",
+        "urls.image is a JPEG with EXIF, XMP and IPTC metadata removed, rotated upright and scaled to fit 2048px. Drop ?compact=1 for per-photo details such as sizes and checksums.",
+        "URLs embed this link's token; they stop working when the link expires or is revoked.",
+        "processed is shared state: people on the batch and other agent links can set or clear it. When access.canMarkProcessed is true, PUT the processed URL after finishing a photo (retries are safe) and DELETE it to undo.",
+      ],
+    });
+  }
+  return c.json({
+    schema: "photo-inbox.manifest.v1",
+    ...head,
     images: results.map((img, index) => ({
       id: img.id,
       index,
