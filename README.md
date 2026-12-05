@@ -76,7 +76,7 @@ The trash empties itself: as soon as at least one photo remains and every remain
 4. The browser retries failures up to 4 times with backoff, and the user can retry after that. Every retry reuses the `clientId`, so it maps to the same image. Picking the same photo twice (same SHA-256) also maps to the existing image. Neither creates a duplicate.
 5. A file shows as done only after step 3 succeeds. If a request fails while the page is in the background (iOS often suspends it), the file is marked **Interrupted** and restarts when the page is visible again. A registered upload that never completed (for example, the tab was closed) appears as an *Incomplete upload* tile with a Discard button. Agents never see pending images.
 
-In the app each photo is called **Photo N**, where N is its `position` in the batch, the same number agents see in the manifest. The iPhone camera names every capture `image.jpg`, so filenames cannot tell photos apart. The original filename is kept: it is shown on the photo, listed in the manifest, and used for downloads.
+In the app each photo is called **Photo N**, where N is its `position` in the batch, the same number agents see in the manifest. The iPhone camera names every capture `image.jpg`, so filenames cannot tell photos apart. The original filename is kept: it is shown on the photo, listed in the manifest, and used for downloads. The app's photo grid lists the newest photo first, so a photo just taken appears right under the capture buttons; the manifest lists photos in upload order, oldest first.
 
 ### Agent links
 
