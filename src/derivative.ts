@@ -1,8 +1,10 @@
-import { derivativeKey, objectSha256 } from "./storage";
+import { derivativeKey, objectSha256, thumbnailKey } from "./storage";
 import { type AppEnv, nowIso, toHex } from "./util";
 
 /** Longest edge of the agent-facing JPEG. Large enough to read labels, small enough for model inputs. */
 export const DERIVATIVE_MAX_EDGE = 2048;
+/** Longest edge of the thumbnail the app shows in its photo grid and lists; a grid tile on a phone is about 520 device pixels wide. */
+export const THUMBNAIL_MAX_EDGE = 640;
 /** The Images binding accepts at most 20 MB of input. */
 export const IMAGES_INPUT_LIMIT = 20 * 1024 * 1024;
 
@@ -38,10 +40,7 @@ export async function ensureDerivative(env: AppEnv, image: ImageRow): Promise<{ 
 
   let jpeg: Uint8Array;
   try {
-    const result = await env.IMAGES.input(original.body)
-      .transform({ width: DERIVATIVE_MAX_EDGE, height: DERIVATIVE_MAX_EDGE, fit: "scale-down" })
-      .output({ format: "image/jpeg", quality: 85 });
-    jpeg = stripJpegMetadata(new Uint8Array(await new Response(result.image()).arrayBuffer()));
+    jpeg = await scaledJpeg(env, original.body, DERIVATIVE_MAX_EDGE, 85);
   } catch (err) {
     console.error("derivative conversion failed", image.id, err);
     return fail("conversion_failed");
@@ -54,6 +53,39 @@ export async function ensureDerivative(env: AppEnv, image: ImageRow): Promise<{ 
     .bind(key, jpeg.byteLength, sha256, nowIso(), image.id)
     .run();
   return { key };
+}
+
+/**
+ * The small JPEG the app shows in its photo grid and lists, so a screen of
+ * photos does not download the agent-size JPEG for each. It is made from the
+ * shared JPEG, so it is upright and carries no location either. Its key
+ * follows from the image, so no row records it: it is made the first time it
+ * is asked for and deleted with the photo's other files.
+ */
+export async function thumbnail(env: AppEnv, image: ImageRow): Promise<{ jpeg: ReadableStream | Uint8Array } | { error: string }> {
+  const key = thumbnailKey(image.batch_id, image.id);
+  const stored = await env.PHOTOS.get(key);
+  if (stored) return { jpeg: stored.body };
+
+  const derivative = await ensureDerivative(env, image);
+  if ("error" in derivative) return derivative;
+  const source = await env.PHOTOS.get(derivative.key);
+  if (!source) return { error: "conversion_failed" };
+  let jpeg: Uint8Array;
+  try {
+    jpeg = await scaledJpeg(env, source.body, THUMBNAIL_MAX_EDGE, 75);
+  } catch (err) {
+    console.error("thumbnail conversion failed", image.id, err);
+    return { error: "conversion_failed" };
+  }
+  await env.PHOTOS.put(key, jpeg, { httpMetadata: { contentType: "image/jpeg" } });
+  return { jpeg };
+}
+
+/** Re-encodes an image as a JPEG that fits maxEdge, upright, with every metadata segment removed. */
+async function scaledJpeg(env: AppEnv, source: ReadableStream, maxEdge: number, quality: number): Promise<Uint8Array> {
+  const result = await env.IMAGES.input(source).transform({ width: maxEdge, height: maxEdge, fit: "scale-down" }).output({ format: "image/jpeg", quality });
+  return stripJpegMetadata(new Uint8Array(await new Response(result.image()).arrayBuffer()));
 }
 
 /**

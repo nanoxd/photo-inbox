@@ -9,11 +9,11 @@ The app does no AI interpretation and has no spreadsheet integration. Agents do 
 | Piece | Cloudflare product | Notes |
 | --- | --- | --- |
 | Web UI + API | Workers (TypeScript, Hono) + static assets | No build step. The Worker runs before every asset (`run_worker_first`). |
-| Originals and agent JPEGs | R2 (private bucket) | No public access and no r2.dev URL. Browsers upload with presigned PUT URLs. |
+| Originals, agent JPEGs and thumbnails | R2 (private bucket) | No public access and no r2.dev URL. Browsers upload with presigned PUT URLs. |
 | Batches, images, links | D1 | Schema in `migrations/`. |
 | Sign-in | Cloudflare Access | Identifies the user. The Worker also checks the Access JWT on every UI and API request. |
 | Batch permissions | D1 (`batches.owner_email`, `batch_members`) | Every batch belongs to one user and is private unless shared with selected people. |
-| HEIC/PNG/… → JPEG | Images binding | Rotated upright, scaled to fit 2048 px, and all EXIF/XMP/IPTC removed. |
+| HEIC/PNG/… → JPEG | Images binding | Rotated upright, scaled to fit 2048 px, and all EXIF/XMP/IPTC removed. The app's photo grid and lists show a 640 px thumbnail made from that JPEG. |
 
 ### Users, ownership and sharing
 
@@ -130,6 +130,7 @@ Originals keep all camera metadata, including GPS location. They are served only
 * By default the iPhone camera saves photos as HEIC. Safari can hand a web page either the HEIC or a JPEG converted by iOS, depending on the iOS version, the picker, and the photo's format settings. The app accepts both, plus PNG, WebP, GIF, and TIFF. When the browser reports an empty MIME type, the file extension decides.
 * The original bytes are stored unchanged. For agents, the Worker converts each image to JPEG with the Cloudflare Images binding, which accepts HEIC input but cannot output it. The binding takes inputs up to 20 MB; larger originals are still stored, but their JPEG status is `failed`.
 * After conversion, the Worker removes every APP1 (EXIF/XMP), APP3–APP15, and comment segment from the JPEG itself, so the result does not depend on Images' default metadata behaviour.
+* The app's photo grid, batch list and Trash show a thumbnail (`GET /api/images/:id/thumbnail`): the agent JPEG scaled to fit 640 px, about a tenth of its size. Only the photo screen loads the full JPEG. A thumbnail is made when its upload completes, or the first time it is asked for when the photo is older than this feature, stored under `thumbnails/` in the bucket, and deleted with the photo. Agents never see it. It is a second Images transformation for each photo.
 * **Not yet device-tested:** iPhone and Android uploads, real HEIC conversion through the production Images service, and backgrounding behaviour on real devices. Locally, `wrangler dev` uses a reduced offline Images implementation that has not been checked with HEIC.
 
 ## Security model
@@ -161,7 +162,7 @@ These steps run with your own credentials. Enter secrets only at the CLI prompts
    npx wrangler d1 create photo-inbox        # note the database_id; do not commit it
    ```
    Leave the bucket's public access and r2.dev URL disabled.
-2. **Images:** make sure Images transformations are available on the account (Dashboard → Images). The binding is billed per unique transformation.
+2. **Images:** make sure Images transformations are available on the account (Dashboard → Images). The binding is billed per unique transformation, and each photo uses two: its agent JPEG and its thumbnail.
 3. **R2 API token for presigned uploads:** Dashboard → R2 → Manage API tokens → create a token with **Object Read & Write**, limited to `photo-inbox-photos`.
 4. **Worker runtime secrets** are stored as secrets on the GitHub `production` environment (step 7) and uploaded by the deploy workflow with `wrangler deploy --secrets-file` on every deploy: `ACCESS_TEAM_DOMAIN` (`https://<team>.cloudflareaccess.com`), `ACCESS_AUD` (step 5), `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` (step 3).
 5. **Cloudflare Access** (Zero Trust → Access → Applications):

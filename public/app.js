@@ -50,6 +50,9 @@ const shortDate = (iso) => new Date(iso).toLocaleDateString(undefined, { month: 
 const preview = (id, className = "") => el("img", { loading: "lazy", src: `/api/images/${id}/preview`, alt: "", className });
 const action = (textContent, onclick, className = "") => el("button", { type: "button", textContent, onclick, className });
 const batchUrl = (panel = "photos") => `#/b/${currentBatchId}${panel === "photos" ? "" : `/${panel}`}`;
+// Grids and lists show the small thumbnail; only the photo screen loads the full preview.
+// loading comes before src because Safari starts the download when src is assigned.
+const thumbnail = (id, className = "") => el("img", { loading: "lazy", src: `/api/images/${id}/thumbnail`, alt: "", className });
 
 async function route() {
   const match = location.hash.match(/^#\/b\/(bat_[0-9a-f]+)(?:\/(access|trash|details|uploads|photo\/(img_[0-9a-f]+)))?$/);
@@ -114,7 +117,7 @@ async function loadBatches() {
           el(
             "a",
             { href: `#/b/${b.id}`, className: "row" },
-            b.coverId ? preview(b.coverId, "thumb") : null,
+            b.coverId ? thumbnail(b.coverId, "thumb") : null,
             el(
               "div",
               {},
@@ -214,7 +217,7 @@ function renderImages(grants) {
       el(
         "li",
         {},
-        preview(img.id, "thumb"),
+        thumbnail(img.id, "thumb"),
         el(
           "div",
           {},
@@ -244,7 +247,7 @@ function renderImages(grants) {
         el(
           "a",
           { href: batchUrl(`photo/${img.id}`) },
-          preview(img.id),
+          thumbnail(img.id),
           img.processed ? el("span", { className: "badge", textContent: markText(img.processed) }) : null,
           el("small", { textContent: photoName(img) }),
         ),

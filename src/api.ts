@@ -1,7 +1,7 @@
 import { Hono, type Context } from "hono";
 import { agentInstructions } from "./instructions";
-import { ensureDerivative } from "./derivative";
-import { deletePrefix, objectSha256, originalKey, uploadTarget } from "./storage";
+import { ensureDerivative, thumbnail } from "./derivative";
+import { deletePrefix, objectSha256, originalKey, thumbnailKey, uploadTarget } from "./storage";
 import { type AppEnv, MAX_UPLOAD_BYTES, downloadDisposition, isLocalHost, newId, newToken, normalizeContentType, nowIso, sha256Hex } from "./util";
 
 /**
@@ -213,16 +213,19 @@ export async function purgeTrashIfProcessed(env: AppEnv, batchId: string | null,
        AND EXISTS (SELECT 1 FROM images i WHERE i.batch_id = images.batch_id AND i.deleted_at IS NULL AND i.status = 'uploaded')
        AND NOT EXISTS (SELECT 1 FROM images i WHERE i.batch_id = images.batch_id AND i.deleted_at IS NULL
          AND ((i.status = 'uploaded' AND (i.processed_at IS NULL OR i.processed_skip_reason IS NOT NULL)) OR (i.status = 'pending' AND i.created_at > ?2)))
-     RETURNING original_key, derivative_key`,
+     RETURNING id, batch_id, original_key, derivative_key`,
   )
     .bind(batchId, staleBefore(now))
-    .all<{ original_key: string; derivative_key: string | null }>();
+    .all<StoredFiles>();
   await deleteObjects(env, results);
   return results.length;
 }
 
-async function deleteObjects(env: AppEnv, rows: { original_key: string; derivative_key: string | null }[]) {
-  const keys = rows.flatMap((r) => [r.original_key, ...(r.derivative_key ? [r.derivative_key] : [])]);
+type StoredFiles = { id: string; batch_id: string; original_key: string; derivative_key: string | null };
+
+/** Deletes each photo's stored files: the original, the shared JPEG, and the thumbnail if one was ever made. */
+async function deleteObjects(env: AppEnv, rows: StoredFiles[]) {
+  const keys = rows.flatMap((r) => [r.original_key, thumbnailKey(r.batch_id, r.id), ...(r.derivative_key ? [r.derivative_key] : [])]);
   // R2 deletes at most 1000 keys per call.
   for (let i = 0; i < keys.length; i += 1000) await env.PHOTOS.delete(keys.slice(i, i + 1000));
 }
@@ -235,10 +238,10 @@ async function deleteObjects(env: AppEnv, rows: { original_key: string; derivati
 export async function purgeExpiredTrash(env: AppEnv, now = nowIso()) {
   const { results } = await env.DB.prepare(
     `DELETE FROM images WHERE id IN (SELECT id FROM images WHERE deleted_at IS NOT NULL AND deleted_at <= ? LIMIT 400)
-     RETURNING id, original_key, derivative_key`,
+     RETURNING id, batch_id, original_key, derivative_key`,
   )
     .bind(plusDays(now, -TRASH_DAYS))
-    .all<{ id: string; original_key: string; derivative_key: string | null }>();
+    .all<StoredFiles>();
   await deleteObjects(env, results);
   return results.map((r) => r.id);
 }
@@ -275,6 +278,7 @@ export async function deleteBatch(env: AppEnv, id: string) {
   ]);
   await deletePrefix(env, `originals/${id}/`);
   await deletePrefix(env, `derivatives/${id}/`);
+  await deletePrefix(env, `thumbnails/${id}/`);
 }
 
 /**
@@ -575,7 +579,8 @@ api.post("/images/:id/complete", async (c) => {
     .run();
   await touchBatch(c.env, image.batch_id);
   const updated = (await c.env.DB.prepare("SELECT * FROM images WHERE id = ?").bind(image.id).first<ImageRow>())!;
-  c.executionCtx.waitUntil(ensureDerivative(c.env, updated));
+  // Makes the shared JPEG and, from it, the thumbnail the grid is about to ask for.
+  c.executionCtx.waitUntil(thumbnail(c.env, updated));
   return c.json({ image: publicImage(updated) });
 });
 
@@ -643,6 +648,15 @@ api.get("/images/:id/preview", async (c) => {
   const object = await c.env.PHOTOS.get(result.key);
   if (!object) return notFound(c);
   return new Response(object.body, { headers: { "Content-Type": "image/jpeg", "Cache-Control": "private, no-store" } });
+});
+
+/** Small location-stripped JPEG for the photo grid and lists. Everyone who can see the preview. */
+api.get("/images/:id/thumbnail", async (c) => {
+  const access = await imageAccess(c.env, c.req.param("id"), c.get("user"));
+  if (!access || access.image.status !== "uploaded") return notFound(c);
+  const result = await thumbnail(c.env, access.image);
+  if ("error" in result) return c.json(result, 502);
+  return new Response(result.jpeg, { headers: { "Content-Type": "image/jpeg", "Cache-Control": "private, no-store" } });
 });
 
 /** Original bytes, including GPS location. Owners and editors. */
