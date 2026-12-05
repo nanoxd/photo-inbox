@@ -5,7 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { clearEmptyBatches, deleteExpiredBatches, purgeExpiredTrash, purgeTrashIfProcessed } from "../src/api";
 import { stripJpegMetadata } from "../src/derivative";
 import worker from "../src/index";
-import { containsText, jpegWithLocation, otherJpeg, plainJpeg, sha256 } from "./fixtures";
+import { containsText, jpegWithLocation, otherJpeg, plainJpeg, sha256, wideJpeg } from "./fixtures";
 
 const LOCAL = "http://localhost";
 const REMOTE = "https://photos.example.com";
@@ -192,6 +192,34 @@ describe("uploads", () => {
       body: JSON.stringify({ clientId: "client-heic", filename: "IMG_1.HEIC", contentType: "image/heic", bytes: 11, sha256: "c".repeat(64) }),
     });
     expect(reuse.status).toBe(409);
+  });
+});
+
+describe("thumbnails", () => {
+  it("serves a small JPEG without location for the photo grid, and deletes it with the batch", async () => {
+    const batchId = await newBatch("Grid");
+    const wide = (await uploadFile(batchId, wideJpeg(), "thumb-client-1", "WIDE.JPG")).image.id;
+    const located = (await uploadFile(batchId, jpegWithLocation(), "thumb-client-2", "GPS.JPG")).image.id;
+
+    const res = await call(`/api/images/${wide}/thumbnail`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("image/jpeg");
+    // The 800px-wide photo is scaled to fit 640; the full preview keeps its size.
+    expect(await env.IMAGES.info(res.body!)).toMatchObject({ width: 640, height: 26 });
+    expect(await env.IMAGES.info((await call(`/api/images/${wide}/preview`)).body!)).toMatchObject({ width: 800, height: 32 });
+
+    const small = new Uint8Array(await (await call(`/api/images/${located}/thumbnail`)).arrayBuffer());
+    expect([small[0], small[1]]).toEqual([0xff, 0xd8]);
+    expect(containsText(small, "GPS")).toBe(false);
+    expect(containsText(small, "41.8781")).toBe(false);
+
+    // Stored once, then served from storage.
+    const stored = await env.PHOTOS.get(`thumbnails/${batchId}/${located}.jpg`);
+    expect(new Uint8Array(await stored!.arrayBuffer())).toEqual(small);
+    expect(new Uint8Array(await (await call(`/api/images/${located}/thumbnail`)).arrayBuffer())).toEqual(small);
+
+    expect((await call(`/api/batches/${batchId}`, { method: "DELETE" })).status).toBe(200);
+    expect((await env.PHOTOS.list({ prefix: `thumbnails/${batchId}/` })).objects).toHaveLength(0);
   });
 });
 
@@ -567,6 +595,7 @@ describe("per-user isolation and sharing", () => {
       upload: await s(`/api/batches/${batchId}/uploads`, { method: "POST", body: upload }),
       complete: await s(`/api/images/${imageId}/complete`, { method: "POST" }),
       preview: await s(`/api/images/${imageId}/preview`),
+      thumbnail: await s(`/api/images/${imageId}/thumbnail`),
       original: await s(`/api/images/${imageId}/original`),
       deleteImage: await s(`/api/images/${imageId}`, { method: "DELETE" }),
       createGrant: await s(`/api/batches/${batchId}/grants`, { method: "POST", body: "{}" }),
@@ -597,7 +626,7 @@ describe("per-user isolation and sharing", () => {
     // Omitting the role defaults only a new share; it must not promote an existing viewer.
     const repeated = await json(await call(`${path}/members`, { method: "POST", body: JSON.stringify({ email: BOB }) }, ALICE));
     expect(repeated.body.member.role).toBe("viewer");
-    expect(await statuses(BOB, batch)).toEqual({ get: 200, preview: 200, original: 403, patch: 403, upload: 403,
+    expect(await statuses(BOB, batch)).toEqual({ get: 200, preview: 200, thumbnail: 200, original: 403, patch: 403, upload: 403,
       complete: 403, deleteImage: 403, createGrant: 403, revokeGrant: 404, addMember: 403, deleteBatch: 403 });
     expect((await call(`/api/images/${batch.imageId}/processed`, { method: "PUT" }, BOB)).status).toBe(403);
     const view = (await json(await call(path, {}, BOB))).body;
@@ -1047,11 +1076,13 @@ describe("trash", () => {
   });
 
   it("permanently deletes trashed photos and their files once every remaining photo is processed", async () => {
-    const { a, b, c, grant, base } = await setup();
-    // Generate the shared JPEG so both stored files exist.
-    expect((await call(`/api/images/${c}/preview`, {}, ALICE)).status).toBe(200);
+    const { batchId, a, b, c, grant, base } = await setup();
+    // Generate the shared JPEG and the thumbnail so every stored file exists.
+    expect((await call(`/api/images/${c}/thumbnail`, {}, ALICE)).status).toBe(200);
     const trashed = await row(c);
+    const thumbnailKey = `thumbnails/${batchId}/${c}.jpg`;
     expect(await env.PHOTOS.head(trashed.derivative_key)).not.toBeNull();
+    expect(await env.PHOTOS.head(thumbnailKey)).not.toBeNull();
     await del(c, BOB);
 
     await markAs(a, ALICE);
@@ -1063,6 +1094,7 @@ describe("trash", () => {
     expect(await row(c)).toBeNull();
     expect(await env.PHOTOS.head(trashed.original_key)).toBeNull();
     expect(await env.PHOTOS.head(trashed.derivative_key)).toBeNull();
+    expect(await env.PHOTOS.head(thumbnailKey)).toBeNull();
     expect((await restore(c, ALICE)).status).toBe(404);
     // Live photos are untouched, and unmarking later does not bring anything back.
     expect(await manifestIds(grant.manifestUrl)).toEqual([a, b]);
@@ -1114,7 +1146,7 @@ describe("trash", () => {
   it("permanently deletes a photo 14 days after it was trashed, even if the batch is not processed", async () => {
     const DAY = 24 * 3600_000;
     const { batchId, a, b, c, grant } = await setup();
-    expect((await call(`/api/images/${c}/preview`, {}, ALICE)).status).toBe(200);
+    expect((await call(`/api/images/${c}/thumbnail`, {}, ALICE)).status).toBe(200);
     const files = await row(c);
     await del(c, BOB);
     await del(b, ALICE);
@@ -1133,6 +1165,7 @@ describe("trash", () => {
     expect(await row(c)).toBeNull();
     expect(await env.PHOTOS.head(files.original_key)).toBeNull();
     expect(await env.PHOTOS.head(files.derivative_key)).toBeNull();
+    expect(await env.PHOTOS.head(`thumbnails/${batchId}/${c}.jpg`)).toBeNull();
     expect((await restore(c, ALICE)).status).toBe(404);
     expect((await row(b)).deleted_at).not.toBeNull(); // An hour short of 14 days.
     expect((await row(a)).deleted_at).toBeNull();

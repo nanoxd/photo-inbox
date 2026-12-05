@@ -3,6 +3,7 @@ import { type AppEnv, isLocalHost } from "./util";
 
 export const originalKey = (batchId: string, imageId: string) => `originals/${batchId}/${imageId}`;
 export const derivativeKey = (batchId: string, imageId: string) => `derivatives/${batchId}/${imageId}.jpg`;
+export const thumbnailKey = (batchId: string, imageId: string) => `thumbnails/${batchId}/${imageId}.jpg`;
 
 export const UPLOAD_URL_TTL_SECONDS = 15 * 60;
 

@@ -18,7 +18,7 @@
     "run_worker_first": true
   },
   "r2_buckets": [
-    // Private bucket: no public access, no r2.dev URL. Holds originals and derivatives.
+    // Private bucket: no public access, no r2.dev URL. Holds originals, derivatives and thumbnails.
     { "binding": "PHOTOS", "bucket_name": "photo-inbox-photos" }
   ],
   "d1_databases": [
