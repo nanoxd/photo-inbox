@@ -34,7 +34,9 @@
   ],
   "images": { "binding": "IMAGES" },
   "vars": {
-    "R2_BUCKET_NAME": "photo-inbox-photos"
+    "R2_BUCKET_NAME": "photo-inbox-photos",
+    // Where requests to workers.dev, other than agent links, are redirected.
+    "APP_ORIGIN": "https://pbox.lunarlabs.app"
   },
   // Set with `wrangler secret put <NAME>`; never committed. See README.
   //   ACCESS_TEAM_DOMAIN   https://<team>.cloudflareaccess.com

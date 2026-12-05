@@ -11,6 +11,15 @@ app.route("/a", agent);
 
 app.get("/healthz", (c) => c.json({ ok: true }));
 
+// The app moved to APP_ORIGIN. workers.dev still serves agent links (above), so
+// links handed out there keep working; everything else is sent to the new host.
+// 307 keeps the method and is not cached, so the move can be undone.
+app.use("*", async (c, next) => {
+  const url = new URL(c.req.url);
+  if (!url.hostname.endsWith(".workers.dev")) return next();
+  return c.redirect(c.env.APP_ORIGIN + url.pathname + url.search, 307);
+});
+
 // Everything else, the owner API and the static UI, requires a valid Access token.
 // Signing in only identifies the user; each API route then checks batch ownership
 // or membership in D1.
