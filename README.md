@@ -163,20 +163,21 @@ These steps run with your own credentials. Enter secrets only at the CLI prompts
    Leave the bucket's public access and r2.dev URL disabled.
 2. **Images:** make sure Images transformations are available on the account (Dashboard → Images). The binding is billed per unique transformation.
 3. **R2 API token for presigned uploads:** Dashboard → R2 → Manage API tokens → create a token with **Object Read & Write**, limited to `photo-inbox-photos`.
-4. **Worker runtime secrets** are stored as secrets on the GitHub `production` environment (step 7) and uploaded by the deploy workflow with `wrangler deploy --secrets-file` on every deploy: `ACCESS_TEAM_DOMAIN` (`https://<team>.cloudflareaccess.com`), `ACCESS_AUD` (step 5), `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` (step 3).
-5. **Cloudflare Access** (Zero Trust → Access → Applications):
-   * Create a self-hosted app for `photo-inbox.<subdomain>.workers.dev` with an **Allow** policy for your email. Copy its **AUD tag** into `ACCESS_AUD`.
-   * Create a second self-hosted app for the path `photo-inbox.<subdomain>.workers.dev/a/` with a **Bypass → Everyone** policy, so agent links work without a login. The path-specific app takes precedence.
+4. **Worker runtime secrets** are stored as secrets on the GitHub `production` environment (step 8) and uploaded by the deploy workflow with `wrangler deploy --secrets-file` on every deploy: `ACCESS_TEAM_DOMAIN` (`https://<team>.cloudflareaccess.com`), `ACCESS_AUD` (step 6), `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` (step 3).
+5. **Hostname:** the app is served at `pbox.lunarlabs.app`, a Workers custom domain declared in `routes` in `wrangler.jsonc`. The zone (`lunarlabs.app`) must be in the same Cloudflare account. The deploy attaches the domain, and Cloudflare creates its DNS record and certificate, so do not add a DNS record for it by hand. The Worker's `photo-inbox.<subdomain>.workers.dev` address stays on so agent links created there keep working.
+6. **Cloudflare Access** (Zero Trust → Access → Applications). Set up both apps before the first deploy that attaches the domain, and list both hostnames in each:
+   * A self-hosted app for `pbox.lunarlabs.app` and `photo-inbox.<subdomain>.workers.dev` with an **Allow** policy for your email. Copy its **AUD tag** into `ACCESS_AUD`.
+   * A second self-hosted app for the paths `pbox.lunarlabs.app/a/` and `photo-inbox.<subdomain>.workers.dev/a/` with a **Bypass → Everyone** policy, so agent links work without a login. The path-specific app takes precedence.
    * Do not use the Worker-level "Protect this Worker" toggle: it covers every path, including `/a/`.
-6. **R2 CORS**, so the browser can PUT directly:
+7. **R2 CORS**, so the browser can PUT directly from the app's origins:
    ```sh
    cat > /tmp/cors.json <<'EOF'
-   {"rules":[{"allowed":{"origins":["https://photo-inbox.<subdomain>.workers.dev"],"methods":["PUT"],"headers":["Content-Type"]},"exposeHeaders":["ETag"],"maxAgeSeconds":3600}]}
+   {"rules":[{"allowed":{"origins":["https://pbox.lunarlabs.app","https://photo-inbox.<subdomain>.workers.dev"],"methods":["PUT"],"headers":["Content-Type"]},"exposeHeaders":["ETag"],"maxAgeSeconds":3600}]}
    EOF
    npx wrangler r2 bucket cors set photo-inbox-photos --file /tmp/cors.json
    ```
-7. **GitHub** (repository settings):
-   * Environments → `production`: set **Deployment branches** to `main` only. Add the secrets `CLOUDFLARE_API_TOKEN` (Workers Scripts Write, D1 Write, Workers R2 Storage Read, Account Settings Read; this account only), `CLOUDFLARE_ACCOUNT_ID`, and the five Worker runtime secrets from step 4, plus the variable `D1_DATABASE_ID`.
+8. **GitHub** (repository settings):
+   * Environments → `production`: set **Deployment branches** to `main` only. Add the secrets `CLOUDFLARE_API_TOKEN` (account: Workers Scripts Write, D1 Write, Workers R2 Storage Read, Account Settings Read, this account only; zone: Workers Routes Edit and Zone Read, `lunarlabs.app` only, to attach the custom domain), `CLOUDFLARE_ACCOUNT_ID`, and the five Worker runtime secrets from step 4, plus the variable `D1_DATABASE_ID`.
    * Branch protection or a ruleset on `main`: require the status check **CI / Typecheck, test, build** (it appears after the first pull request runs).
    * Leave Cloudflare's Workers Builds Git integration disconnected so only GitHub Actions deploys.
 
