@@ -650,13 +650,25 @@ api.get("/images/:id/preview", async (c) => {
   return new Response(object.body, { headers: { "Content-Type": "image/jpeg", "Cache-Control": "private, no-store" } });
 });
 
-/** Small location-stripped JPEG for the photo grid and lists. Everyone who can see the preview. */
+/** How long a browser may keep a thumbnail before asking for it again. */
+const THUMBNAIL_CACHE_SECONDS = 7 * 24 * 3600;
+
+/**
+ * Small location-stripped JPEG for the photo grid and lists. Everyone who can see the preview.
+ * A photo's thumbnail never changes, so the browser may keep it for a week and
+ * a return visit shows the grid without downloading it again. The cost: a
+ * device that already showed a thumbnail can keep showing it for up to a week
+ * after its user lost access or the photo was deleted. Only this device's
+ * browser may store it (private), and the full preview and original are never cached.
+ */
 api.get("/images/:id/thumbnail", async (c) => {
   const access = await imageAccess(c.env, c.req.param("id"), c.get("user"));
   if (!access || access.image.status !== "uploaded") return notFound(c);
   const result = await thumbnail(c.env, access.image);
   if ("error" in result) return c.json(result, 502);
-  return new Response(result.jpeg, { headers: { "Content-Type": "image/jpeg", "Cache-Control": "private, no-store" } });
+  return new Response(result.jpeg, {
+    headers: { "Content-Type": "image/jpeg", "Cache-Control": `private, max-age=${THUMBNAIL_CACHE_SECONDS}, immutable` },
+  });
 });
 
 /** Original bytes, including GPS location. Owners and editors. */
