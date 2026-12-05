@@ -46,7 +46,8 @@ const photoName = (img) => `Photo ${img.position}`;
 const markText = (mark) => (mark.outcome === "skipped" ? "↷ Skipped" : "✓ Processed");
 const roleName = { owner: "Owner", editor: "Can edit", viewer: "Can view" };
 const shortDate = (iso) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-const preview = (id, className = "") => el("img", { src: `/api/images/${id}/preview`, alt: "", className, loading: "lazy" });
+// loading comes before src: Safari starts the download when src is assigned, so setting loading afterwards loads every photo at once.
+const preview = (id, className = "") => el("img", { loading: "lazy", src: `/api/images/${id}/preview`, alt: "", className });
 const action = (textContent, onclick, className = "") => el("button", { type: "button", textContent, onclick, className });
 const batchUrl = (panel = "photos") => `#/b/${currentBatchId}${panel === "photos" ? "" : `/${panel}`}`;
 
