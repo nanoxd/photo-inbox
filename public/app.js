@@ -238,7 +238,9 @@ function renderImages(grants) {
     );
   $("#photo-count").textContent = `${uploaded.filter((img) => img.processed).length} of ${uploaded.length} processed`;
   for (const b of $("#filters").children) b.setAttribute("aria-pressed", String(b.textContent === filter));
-  const shown = uploaded.filter((img) => filter === "All" || Boolean(img.processed) === (filter === "Processed"));
+  // Newest first, so a photo just taken appears right under the capture buttons instead of
+  // below every older photo. Agents still get the batch in upload order from the manifest.
+  const shown = uploaded.filter((img) => filter === "All" || Boolean(img.processed) === (filter === "Processed")).reverse();
   $("#images").replaceChildren(
     ...shown.map((img) =>
       el(
