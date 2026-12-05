@@ -206,7 +206,15 @@ describe("thumbnails", () => {
     expect(res.headers.get("content-type")).toBe("image/jpeg");
     // The 800px-wide photo is scaled to fit 640; the full preview keeps its size.
     expect(await env.IMAGES.info(res.body!)).toMatchObject({ width: 640, height: 26 });
-    expect(await env.IMAGES.info((await call(`/api/images/${wide}/preview`)).body!)).toMatchObject({ width: 800, height: 32 });
+    const preview = await call(`/api/images/${wide}/preview`);
+    expect(await env.IMAGES.info(preview.body!)).toMatchObject({ width: 800, height: 32 });
+    // A browser may keep the thumbnail for 7 days, and nothing else: not the full preview, the original, or a refusal.
+    expect(res.headers.get("cache-control")).toBe("private, max-age=604800, immutable");
+    expect(preview.headers.get("cache-control")).toBe("private, no-store");
+    expect((await call(`/api/images/${wide}/original`)).headers.get("cache-control")).toBe("private, no-store");
+    const refused = await call(`/api/images/${wide}/thumbnail`, {}, "stranger@fdp.io");
+    expect(refused.status).toBe(404);
+    expect(refused.headers.get("cache-control")).toBeNull();
 
     const small = new Uint8Array(await (await call(`/api/images/${located}/thumbnail`)).arrayBuffer());
     expect([small[0], small[1]]).toEqual([0xff, 0xd8]);
