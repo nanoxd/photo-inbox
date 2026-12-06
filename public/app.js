@@ -164,13 +164,16 @@ function renderBatch({ batch, images: result, grants, members, shareRoles }, nav
     location.replace(batchUrl());
     return;
   }
-  const subpage = !["photos", "access", "trash"].includes(page);
+  const subpage = !["photos", "access", "trash", "details"].includes(page);
   $("#batch-heading").hidden = subpage;
   $("#back").textContent = subpage ? `‹ ${batch.title}` : "‹ Batches";
   $("#back").href = subpage ? batchUrl() : "#";
   $("#role").hidden = false;
   $("#role").textContent = roleName[currentRole];
   $("#title").textContent = batch.title;
+  $("#batch-summary").textContent = batch.notes;
+  // Details already shows the full notes; other tabs get a short preview, only when there are notes.
+  $("#batch-summary").hidden = !batch.notes.trim() || page === "details";
   for (const node of document.querySelectorAll("[data-panel]")) node.hidden = node.dataset.panel !== page;
   for (const node of document.querySelectorAll("[data-page]")) {
     node.href = batchUrl(node.dataset.page);

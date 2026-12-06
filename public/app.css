@@ -156,14 +156,23 @@ button,
   outline: 2px solid #aed1ff;
   outline-offset: 2px;
 }
+#batch-summary {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: pre-wrap;
+}
 nav {
   justify-content: flex-start;
-  gap: 22px;
+  flex-wrap: wrap;
+  gap: 0 12px;
   margin: 14px 0 16px;
   border-bottom: 1px solid var(--rule);
 }
 nav a {
   color: var(--muted);
+  white-space: nowrap;
   font-weight: 600;
   border-bottom: 3px solid transparent;
 }

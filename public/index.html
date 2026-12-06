@@ -55,12 +55,13 @@
       <section id="batch-view" hidden>
         <div id="batch-heading">
           <h1 id="title"></h1>
+          <p id="batch-summary" class="meta" hidden></p>
           <p id="shared-by" class="meta"></p>
           <p id="deletes-at" class="meta"></p>
           <p id="clears-at" class="meta"></p>
           <nav aria-label="Batch">
             <a data-page="photos">Photos</a><a data-page="access" data-owner-only>Access</a
-            ><a data-page="trash" data-edit>Trash <span id="trash-count"></span></a>
+            ><a data-page="trash" data-edit>Trash <span id="trash-count"></span></a><a data-page="details">Details</a>
           </nav>
         </div>
         <section data-panel="photos">
@@ -86,7 +87,6 @@
           </div>
           <ul id="images" class="grid"></ul>
           <p id="undo" role="status" hidden></p>
-          <a data-page="details">Batch details</a>
         </section>
         <section data-panel="photo" id="photo-detail"></section>
         <section data-panel="uploads">
@@ -123,7 +123,7 @@
           </div>
         </section>
         <section data-panel="details">
-          <h1>Batch details</h1>
+          <h2>Batch details</h2>
           <form id="edit-batch">
             <label>Batch name<input id="batch-title" maxlength="200" /></label
             ><label>Batch notes<textarea id="batch-notes" rows="4" maxlength="4000"></textarea></label
