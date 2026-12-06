@@ -415,6 +415,8 @@ async function deleteImage(img) {
   if (!confirm(message)) return;
   await api(`/images/${img.id}`, { method: "DELETE" });
   if (img.status === "uploaded") undoId = img.id;
+  // Otherwise a copy kept in this browser would upload the discarded photo again on the next load.
+  else await forgetFile(img.clientId);
   await loadBatch();
 }
 
@@ -444,21 +446,77 @@ async function revokeGrant(g) {
 // returns the same image row instead of creating a duplicate. A file only shows
 // as done after the server has verified the object in R2.
 
-/** @type {Array<{file: File, batchId: string, clientId: string, state: string, loaded: number, attempts: number, error?: string, imageId?: string, name?: string, xhr?: XMLHttpRequest, node?: HTMLElement}>} */
+/** @type {Array<{file: File, batchId: string, clientId: string, claim: Promise<(() => void) | null>, state: string, loaded: number, attempts: number, error?: string, imageId?: string, name?: string, xhr?: XMLHttpRequest, node?: HTMLElement}>} */
 const queue = [];
 let active = 0;
+
+// The queue lives in page memory, and a photo just taken with the camera may exist nowhere
+// else. So each queued file is also kept in this browser (IndexedDB) until the server has
+// verified it, and a reload or a reopened tab resumes it under the same clientId. Keeping
+// is best effort: where the browser refuses (private browsing, storage full), the upload
+// runs as before and a reload leaves an incomplete upload to select again.
+let uploadDb;
+async function uploadStore(mode, request) {
+  uploadDb ??= new Promise((resolve, reject) => {
+    const open = indexedDB.open("photo-inbox", 1);
+    open.onupgradeneeded = () => open.result.createObjectStore("uploads", { keyPath: "clientId" });
+    open.onsuccess = () => resolve(open.result);
+    open.onerror = () => reject(open.error);
+  });
+  const db = await uploadDb;
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("uploads", mode);
+    const req = request(tx.objectStore("uploads"));
+    tx.oncomplete = () => resolve(req.result);
+    tx.onerror = tx.onabort = () => reject(tx.error);
+  });
+}
+const keepFile = async ({ file, batchId, clientId }) => {
+  const { email: user } = await me;
+  await uploadStore("readwrite", (s) => s.put({ clientId, batchId, user, file, addedAt: Date.now() }));
+};
+const forgetFile = (clientId) => uploadStore("readwrite", (s) => s.delete(clientId)).catch(() => {});
+
+// A tab holds this lock for as long as a file is in its queue, so a second tab that loads
+// meanwhile does not upload the same kept file again. Resolves to the release function, or
+// null when another tab has the file.
+function claimUpload(clientId) {
+  if (!navigator.locks) return Promise.resolve(() => {});
+  return new Promise((resolve) => {
+    // The lock is held until the promise returned to request() settles.
+    const hold = (lock) => (lock ? new Promise((unlock) => resolve(unlock)) : resolve(null));
+    navigator.locks.request(`upload-${clientId}`, { ifAvailable: true }, hold).catch(() => resolve(() => {}));
+  });
+}
+
+function enqueue(file, batchId, clientId, claim) {
+  const item = { file, batchId, clientId, claim, state: "queued", loaded: 0, attempts: 0 };
+  queue.push(item);
+  return item;
+}
+
+/** The file is on the server, or will never be: drop the kept copy and let other tabs have the clientId. */
+function release(item) {
+  item.claim.then((unlock) => unlock?.());
+  return forgetFile(item.clientId);
+}
 
 function addFiles(files) {
   if (!currentBatchId) return;
   for (const file of files) {
-    queue.push({
-      file,
-      batchId: currentBatchId,
-      clientId: crypto.randomUUID().replaceAll("-", ""),
-      state: "queued",
-      loaded: 0,
-      attempts: 0,
-    });
+    const clientId = crypto.randomUUID().replaceAll("-", "");
+    keepFile(enqueue(file, currentBatchId, clientId, claimUpload(clientId))).catch(() => {});
+  }
+  renderQueue();
+  pump();
+}
+
+/** Queues the files this user left unfinished in this browser, oldest first. */
+async function resumeUploads(user) {
+  const kept = await uploadStore("readonly", (s) => s.getAll()).catch(() => []);
+  for (const entry of kept.filter((k) => k.user === user).sort((a, b) => a.addedAt - b.addedAt)) {
+    const claim = claimUpload(entry.clientId);
+    if (await claim) enqueue(entry.file, entry.batchId, entry.clientId, claim);
   }
   renderQueue();
   pump();
@@ -518,12 +576,15 @@ async function upload(item) {
     }
     item.loaded = item.file.size;
     item.state = "done";
+    release(item);
     if (item.batchId === currentBatchId) loadBatch().catch(() => {});
   } catch (err) {
     item.xhr = undefined;
     const permanent =
       err.status && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 409 && err.status !== 429;
     item.error = err.message;
+    // The batch or the upload is gone, or this user may no longer add to it: nothing left to resume.
+    if (err.status === 403 || err.status === 404) release(item);
     if (document.visibilityState === "hidden") {
       // The browser suspended or killed the request while the page was in the background.
       item.state = "interrupted";
@@ -572,6 +633,23 @@ function retry(item) {
   pump();
 }
 
+/** Gives up on a stuck upload: removes its incomplete photo and the copy kept in this browser. */
+async function discard(item) {
+  if (!confirm(`Discard the upload of ${item.name ?? item.file.name}?`)) return;
+  const pending = images.find((img) => img.status === "pending" && img.clientId === item.clientId);
+  const imageId = item.imageId ?? pending?.id;
+  if (imageId) {
+    await api(`/images/${imageId}`, { method: "DELETE" }).catch((err) => {
+      if (err.status !== 404) throw err;
+    });
+  }
+  queue.splice(queue.indexOf(item), 1);
+  await release(item);
+  // Reload first: redrawing from the old list would show the removed photo as an incomplete upload.
+  if (item.batchId === currentBatchId) await loadBatch();
+  else renderQueue();
+}
+
 const LABELS = {
   queued: "Waiting",
   hashing: "Preparing",
@@ -588,7 +666,10 @@ function renderQueue() {
   const unfinished = visible.filter((q) => q.state !== "done");
   const stuck = visible.filter((q) => q.state === "failed" || q.state === "interrupted");
   const done = visible.length - unfinished.length;
-  const pending = images.filter((img) => img.status === "pending" && !visible.some((q) => q.imageId === img.id));
+  // A resumed upload is known by its clientId before the server has answered with the image id.
+  const pending = images.filter(
+    (img) => img.status === "pending" && !visible.some((q) => q.imageId === img.id || q.clientId === img.clientId),
+  );
   const attention = stuck.length + pending.length;
   $("#upload-link").hidden = currentRole === "viewer" || !(unfinished.length || pending.length);
   $("#upload-status").textContent = `${unfinished.length - stuck.length} uploading · ${attention} need attention`;
@@ -636,9 +717,9 @@ function renderQueue() {
             "span",
             { className: `state-${q.state}`, title: q.error ?? "" },
             q.state === "uploading" ? `${status} ${pct}%` : status,
-            q.state === "failed" || q.state === "interrupted"
-              ? el("button", { type: "button", textContent: "Retry", onclick: () => retry(q) })
-              : null,
+            ...(q.state === "failed" || q.state === "interrupted"
+              ? [action("Retry", () => retry(q)), action("Discard", () => discard(q), "danger")]
+              : []),
           ),
           el("progress", { max: 100, value: q.state === "done" ? 100 : pct }),
         );
@@ -791,10 +872,10 @@ function showError(err) {
   alert(err?.message ?? String(err));
 }
 
-api("/me")
-  .then(({ email }) => {
-    currentUser = email;
-    $("#me").textContent = email;
-  })
-  .catch(showError);
+const me = api("/me");
+me.then(({ email }) => {
+  currentUser = email;
+  $("#me").textContent = email;
+  return resumeUploads(email);
+}).catch(showError);
 route().catch(showError);
