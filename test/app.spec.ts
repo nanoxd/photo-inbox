@@ -341,6 +341,33 @@ describe("agent links", () => {
     expect(new Uint8Array(await original.arrayBuffer())).toEqual(jpegWithLocation());
   });
 
+  it("requires a sanitized preview before publishing a large original and preserves its checksum", async () => {
+    const batchId = await newBatch();
+    const original = new Uint8Array(20 * 1024 * 1024 + 1);
+    original.set(plainJpeg());
+    const hash = await sha256(original);
+    const reg = await json(await call(`/api/batches/${batchId}/uploads`, {
+      method: "POST",
+      body: JSON.stringify({ clientId: "large-pick", filename: "large.jpg", bytes: original.length, sha256: hash }),
+    }));
+    const id = reg.body.image.id;
+    await env.PHOTOS.put(`originals/${batchId}/${id}`, original);
+    const complete = `/api/images/${id}/complete`;
+    expect((await call(complete, { method: "POST" })).status).toBe(422);
+    const manifest = agentPath((await newGrant(batchId)).manifestUrl);
+    expect((await json(await call(manifest))).body.images).toHaveLength(0);
+    const result = await json(await call(complete, {
+      method: "POST", headers: { "Content-Type": "image/jpeg" }, body: jpegWithLocation(),
+    }));
+    expect(result.body.image).toMatchObject({ status: "uploaded", derivative: "ready", sha256: hash });
+    const agent = (await json(await call(manifest))).body.images[0];
+    const jpeg = new Uint8Array(await (await call(new URL(agent.image.url).pathname)).arrayBuffer());
+    expect(containsText(jpeg, "GPS")).toBe(false);
+    expect(agent.image.sha256).toBe(await sha256(jpeg));
+    expect((await call(`/api/images/${id}/thumbnail`)).status).toBe(200);
+    expect((await call(complete, { method: "POST" })).status).toBe(200);
+  });
+
   it("says whether a failed JPEG is worth retrying", async () => {
     const batchId = await newBatch();
     const big = (await uploadFile(batchId, plainJpeg(), "fail-client-big", "BIG.JPG")).image.id;
