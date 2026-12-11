@@ -333,12 +333,20 @@ nav [aria-current="page"] {
   object-fit: contain;
   margin: 18px 0;
 }
-form.note {
-  gap: 8px;
+.note {
   margin: 12px 0 16px;
 }
-form.note button {
-  justify-self: start;
+.save-state {
+  min-height: 1.4em;
+  margin-top: 4px;
+}
+.save-state.save-failed {
+  color: var(--bad);
+}
+.save-state .link {
+  min-height: 0;
+  padding: 0;
+  font-size: inherit;
 }
 .note-text {
   white-space: pre-wrap;

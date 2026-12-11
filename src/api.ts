@@ -445,10 +445,16 @@ api.patch("/batches/:id", async (c) => {
   if (access.role === "viewer") return readOnly(c);
   const { batch } = access;
   const body = await c.req.json<{ title?: string; notes?: string }>();
-  const title = body.title === undefined ? batch.title : text(body.title, 200) || batch.title;
-  const notes = body.notes === undefined ? batch.notes : text(body.notes, 4000);
-  await c.env.DB.prepare("UPDATE batches SET title = ?, notes = ?, updated_at = ? WHERE id = ?").bind(title, notes, nowIso(), batch.id).run();
-  return c.json({ batch: { id: batch.id, title, notes } });
+  // Write only the fields sent: the app saves the title and the notes separately as they are
+  // typed, and writing back the other field as read here could undo a save that just finished.
+  const title = text(body.title, 200) || null;
+  const notes = body.notes === undefined ? null : text(body.notes, 4000);
+  const saved = await c.env.DB.prepare(
+    "UPDATE batches SET title = COALESCE(?, title), notes = COALESCE(?, notes), updated_at = ? WHERE id = ? RETURNING title, notes",
+  )
+    .bind(title, notes, nowIso(), batch.id)
+    .first<{ title: string; notes: string }>();
+  return c.json({ batch: { id: batch.id, ...saved } });
 });
 
 api.delete("/batches/:id", async (c) => {

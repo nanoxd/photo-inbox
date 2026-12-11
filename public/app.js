@@ -1,4 +1,6 @@
 // Owner UI. Served only behind Cloudflare Access; every /api call is also checked by the Worker.
+import { autosaver } from "./autosave.js";
+
 const $ = (sel) => document.querySelector(sel);
 const CONCURRENCY = 3;
 const MAX_ATTEMPTS = 4;
@@ -38,8 +40,6 @@ let photoId = null;
 let undoId = null;
 let gridScrollY = 0;
 let gridReturnY = 0;
-/** Unsaved photo notes by image id, so a redraw does not lose them. */
-const noteDrafts = new Map();
 // iPhone camera captures all arrive named image.jpg, so the app names photos by their place in
 // the batch, the same number agents see as position. The original filename is kept for downloads.
 const photoName = (img) => `Photo ${img.position}`;
@@ -53,6 +53,55 @@ const batchUrl = (panel = "photos") => `#/b/${currentBatchId}${panel === "photos
 // Grids and lists show the small thumbnail; only the photo screen loads the full preview.
 // loading comes before src because Safari starts the download when src is assigned.
 const thumbnail = (id, className = "") => el("img", { loading: "lazy", src: `/api/images/${id}/thumbnail`, alt: "", className });
+
+// ---------- Auto-saved text ----------
+// Photo notes and the batch's name and notes save as they are typed. Fields are keyed
+// "photo:<batch>:<image>" and "batch:<batch>:title|notes". Saving updates the cached batch
+// response in place, so a redraw (an upload finishing, say) shows the saved text.
+const autosave = autosaver(
+  async (key, value, { keepalive }) => {
+    const [kind, batchId, target] = key.split(":");
+    const cached = batchCache.get(batchId);
+    if (kind === "photo") {
+      const { image } = await api(`/images/${target}`, { method: "PATCH", body: JSON.stringify({ note: value }), keepalive });
+      const img = cached?.images.find((i) => i.id === target);
+      if (img) img.note = image.note;
+    } else {
+      const { batch } = await api(`/batches/${batchId}`, { method: "PATCH", body: JSON.stringify({ [target]: value }), keepalive });
+      if (cached) Object.assign(cached.batch, batch);
+      if (batchId === currentBatchId) $("#title").textContent = batch.title;
+    }
+    savedEdits++;
+  },
+  { onChange: (key) => showSaveState(key, true) },
+);
+/** Counts finished saves, so a batch response requested before one is not drawn over it. */
+let savedEdits = 0;
+
+/** Shows a field's save state wherever it is on screen; with `report`, a failure nobody can see is reported at once. */
+function showSaveState(key, report = false) {
+  const { state, error } = autosave.status(key);
+  const nodes = document.querySelectorAll(`[data-autosave="${key}"]`);
+  const reason =
+    error?.status === 401
+      ? "your sign-in expired. Copy your text, then reload the page"
+      : error instanceof TypeError
+        ? "no connection"
+        : error?.message;
+  if (report && state === "error" && ![...nodes].some((n) => n.checkVisibility())) {
+    const [kind, batchId, target] = key.split(":");
+    const img = kind === "photo" && batchCache.get(batchId)?.images.find((i) => i.id === target);
+    alert(`${img ? `The note on ${photoName(img)}` : `The batch ${target === "title" ? "name" : "notes"}`} didn't save: ${reason}. Open it again to retry.`);
+  }
+  for (const node of nodes) {
+    node.classList.toggle("save-failed", state === "error");
+    node.replaceChildren(
+      ...(state === "error"
+        ? [`Not saved: ${reason}. `, action("Retry", () => autosave.flush(key), "link")]
+        : [{ pending: "Saving…", saving: "Saving…", saved: "Saved", idle: "" }[state]]),
+    );
+  }
+}
 
 async function route() {
   const match = location.hash.match(/^#\/b\/(bat_[0-9a-f]+)(?:\/(access|trash|details|uploads|photo\/(img_[0-9a-f]+)))?$/);
@@ -145,7 +194,13 @@ async function loadBatch(navigating = false) {
   const id = currentBatchId;
   if (!id) return;
   const load = ++lastLoad;
+  const saves = savedEdits;
   const data = await api(`/batches/${id}`);
+  if (saves !== savedEdits) {
+    // A save finished meanwhile, and this response may not include it.
+    if (id === currentBatchId && load === lastLoad) await loadBatch(navigating);
+    return;
+  }
   batchCache.set(id, data);
   if (id !== currentBatchId || load !== lastLoad) return;
   renderBatch(data, navigating);
@@ -191,13 +246,15 @@ function renderBatch({ batch, images: result, grants, members, shareRoles }, nav
     : "";
   $("#shared-by").hidden = isOwner;
   $("#shared-by").textContent = isOwner ? "" : `Shared with you by ${batch.ownerEmail}`;
-  for (const [selector, value] of [
-    ["#batch-title", batch.title],
-    ["#batch-notes", batch.notes],
-  ]) {
-    const input = $(selector);
+  for (const field of ["title", "notes"]) {
+    const input = $(`#batch-${field}`);
+    const key = `batch:${batch.id}:${field}`;
     input.readOnly = !canEdit;
-    if (navigating || page !== "details" || !canEdit) input.value = value;
+    // Outside Details, or on arriving there, show the text not saved yet, else the saved text.
+    // Otherwise someone is on Details and may be typing, so the field keeps what they typed.
+    if (navigating || page !== "details" || !canEdit) input.value = (canEdit ? autosave.draft(key) : undefined) ?? batch[field];
+    $(`#batch-${field}-state`).dataset.autosave = key;
+    showSaveState(key);
   }
   renderImages(grants);
   renderQueue();
@@ -268,8 +325,9 @@ function renderImages(grants) {
     return;
   }
   const detail = $("#photo-detail");
-  // A reload (an upload finishing, say) redraws this screen; keep the note being typed and its cursor.
-  const typing = document.activeElement?.id === "photo-note" && [document.activeElement.selectionStart, document.activeElement.selectionEnd];
+  // A reload (an upload finishing, say) redraws this screen; keep the note being typed, exactly as typed, and its cursor.
+  const focused = document.activeElement?.id === "photo-note" && document.activeElement;
+  const typing = focused && { value: focused.value, selection: [focused.selectionStart, focused.selectionEnd] };
   detail.replaceChildren(
     el("h1", { textContent: photoName(img) }),
     el("p", { className: "meta", textContent: `${img.filename} · uploaded ${new Date(img.uploadedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` }),
@@ -294,37 +352,24 @@ function renderImages(grants) {
   if (currentRole === "viewer") {
     if (img.note) detail.append(el("small", { textContent: "Note" }), el("p", { className: "note-text", textContent: img.note }));
   } else {
+    const key = `photo:${currentBatchId}:${img.id}`;
     const input = el("textarea", {
       id: "photo-note",
       rows: 2,
       maxLength: 1000,
       placeholder: "Context for whoever processes this photo",
-      value: noteDrafts.get(img.id) ?? img.note,
+      value: typing ? typing.value : (autosave.draft(key) ?? img.note),
+      // img is the cached image, which a save updates, so img.note is always the saved note.
+      oninput: () => autosave.edit(key, input.value, img.note),
+      onblur: () => autosave.flush(key),
     });
-    const save = el("button", { textContent: "Save note", hidden: input.value.trim() === img.note });
-    input.oninput = () => {
-      noteDrafts.set(img.id, input.value);
-      save.hidden = input.value.trim() === img.note;
-    };
-    detail.append(
-      el(
-        "form",
-        {
-          className: "note",
-          onsubmit: async (e) => {
-            e.preventDefault();
-            await api(`/images/${img.id}`, { method: "PATCH", body: JSON.stringify({ note: input.value }) });
-            noteDrafts.delete(img.id);
-            await loadBatch();
-          },
-        },
-        el("label", {}, "Note (optional)", input),
-        save,
-      ),
-    );
+    const state = el("small", { className: "save-state", role: "status" });
+    state.dataset.autosave = key;
+    detail.append(el("div", { className: "note" }, el("label", {}, "Note (optional)", input), state));
+    showSaveState(key);
     if (typing) {
       input.focus({ preventScroll: true });
-      input.setSelectionRange(...typing);
+      input.setSelectionRange(...typing.selection);
     }
   }
   // Every action is a button: the next step is primary, the rest secondary, and the destructive one stands apart.
@@ -767,6 +812,16 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("beforeunload", (e) => {
   if (queue.some((q) => q.state !== "done" && q.state !== "failed")) e.preventDefault();
 });
+// Typed text is saved when the page is hidden or closed; keepalive lets the save outlive the page.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") autosave.flushAll({ keepalive: true });
+});
+window.addEventListener("pagehide", () => autosave.flushAll({ keepalive: true }));
+window.addEventListener("beforeunload", (e) => {
+  // A save that already failed may fail again, so ask before leaving with that text.
+  if (autosave.failed()) e.preventDefault();
+  autosave.flushAll({ keepalive: true });
+});
 
 // ---------- Wiring ----------
 
@@ -810,16 +865,25 @@ for (const input of [$("#camera-input"), $("#file-input")]) {
   });
 }
 
-$("#edit-batch").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  if (!currentBatchId || currentRole === "viewer") return;
-  const { batch } = await api(`/batches/${currentBatchId}`, {
-    method: "PATCH",
-    body: JSON.stringify({ title: $("#batch-title").value, notes: $("#batch-notes").value }),
+// The batch name and notes save as they are typed. The server keeps the old name when it is
+// emptied, so an empty name is not saved, and leaving the field puts the saved name back.
+for (const field of ["title", "notes"]) {
+  const input = $(`#batch-${field}`);
+  const key = () => `batch:${currentBatchId}:${field}`;
+  const saved = () => batchCache.get(currentBatchId).batch[field];
+  input.addEventListener("input", () => {
+    if (currentRole === "viewer") return;
+    autosave.edit(key(), field === "title" && !input.value.trim() ? saved() : input.value, saved());
   });
-  // The batch page is drawn from the cached response first, so it must already show the saved name.
-  Object.assign(batchCache.get(batch.id).batch, batch);
-  location.hash = batchUrl();
+  input.addEventListener("blur", () => {
+    if (currentRole === "viewer") return;
+    autosave.flush(key());
+    if (field === "title" && !input.value.trim()) input.value = autosave.draft(key()) ?? saved();
+  });
+}
+$("#edit-batch").addEventListener("submit", (e) => {
+  e.preventDefault();
+  autosave.flushAll();
 });
 
 $("#new-grant").addEventListener("submit", async (e) => {
@@ -884,6 +948,7 @@ $("#delete-batch").addEventListener("click", async () => {
 });
 
 window.addEventListener("hashchange", () => {
+  autosave.flushAll();
   route().catch(showError);
   renderQueue();
 });

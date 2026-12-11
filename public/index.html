@@ -125,9 +125,10 @@
         <section data-panel="details">
           <h2>Batch details</h2>
           <form id="edit-batch">
-            <label>Batch name<input id="batch-title" maxlength="200" /></label
-            ><label>Batch notes<textarea id="batch-notes" rows="4" maxlength="4000"></textarea></label
-            ><button data-edit class="primary">Save changes</button>
+            <div><label>Batch name<input id="batch-title" maxlength="200" /></label
+              ><small id="batch-title-state" class="save-state" role="status"></small></div
+            ><div><label>Batch notes<textarea id="batch-notes" rows="4" maxlength="4000"></textarea></label
+              ><small id="batch-notes-state" class="save-state" role="status"></small></div>
           </form>
           <button id="delete-batch" class="danger" data-owner-only>Delete batch</button
           ><button id="leave-batch" class="danger" hidden>Remove from my batches</button>
