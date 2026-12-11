@@ -1,5 +1,6 @@
 // Owner UI. Served only behind Cloudflare Access; every /api call is also checked by the Worker.
 import { autosaver } from "./autosave.js";
+import { watchUpload } from "./upload-timeout.js";
 
 const $ = (sel) => document.querySelector(sel);
 const CONCURRENCY = 3;
@@ -553,7 +554,11 @@ function addFiles(files) {
   if (!currentBatchId) return;
   for (const file of files) {
     const clientId = crypto.randomUUID().replaceAll("-", "");
-    keepFile(enqueue(file, currentBatchId, clientId, claimUpload(clientId))).catch(() => {});
+    const item = enqueue(file, currentBatchId, clientId, claimUpload(clientId));
+    keepFile(item).catch(() => {
+      item.notSaved = true;
+      renderQueue();
+    });
   }
   renderQueue();
   pump();
@@ -561,7 +566,10 @@ function addFiles(files) {
 
 /** Queues the files this user left unfinished in this browser, oldest first. */
 async function resumeUploads(user) {
-  const kept = await uploadStore("readonly", (s) => s.getAll()).catch(() => []);
+  const kept = await uploadStore("readonly", (s) => s.getAll()).catch(() => {
+    $("#resume-warning").hidden = false;
+    return [];
+  });
   for (const entry of kept.filter((k) => k.user === user).sort((a, b) => a.addedAt - b.addedAt)) {
     const claim = claimUpload(entry.clientId);
     if (await claim) enqueue(entry.file, entry.batchId, entry.clientId, claim);
@@ -668,8 +676,9 @@ function put(item, target) {
         );
     };
     xhr.onerror = () => reject(new Error("Network error during upload"));
-    xhr.onabort = () => reject(new Error("Upload aborted"));
+    xhr.onabort = () => reject(new Error("No upload progress for a minute. Check your connection and retry."));
     xhr.ontimeout = () => reject(new Error("Upload timed out"));
+    watchUpload(xhr);
     xhr.send(item.file);
   });
 }
@@ -745,6 +754,9 @@ function renderQueue() {
   if (page === "access") renderReadiness(unfinished.length + pending.length);
   $("#upload-link").hidden = currentRole === "viewer" || !(unfinished.length || pending.length);
   $("#upload-status").textContent = `${unfinished.length - stuck.length} uploading · ${attention} need attention`;
+  const unsaved = unfinished.some((q) => q.notSaved);
+  const warning = "Can’t save a backup on this device. Keep this page open until uploads finish. After a reload, select missing photos again.";
+  if (unsaved) $("#upload-status").append(el("small", { textContent: warning }));
   $("#pending").replaceChildren(
     ...pending.map((img) =>
       el(
@@ -773,6 +785,7 @@ function renderQueue() {
         : `Uploading ${done} of ${visible.length} finished. Keep this page open.`;
   if (stuck.length)
     summary.append(" ", el("button", { type: "button", textContent: "Retry all", onclick: () => stuck.forEach(retry) }));
+  if (unsaved) summary.append(el("p", { textContent: warning }));
 
   $("#queue").replaceChildren(
     ...visible
@@ -794,6 +807,7 @@ function renderQueue() {
               : []),
           ),
           el("progress", { max: 100, value: q.state === "done" ? 100 : pct }),
+          q.error && q.state !== "done" ? el("small", { className: "upload-error", textContent: q.error }) : null,
         );
       }),
   );
