@@ -48,7 +48,7 @@ Each photo has an optional processed mark (`processed: { at, by, outcome, reason
 
 ### Photo notes
 
-Each photo has an optional note (`note`, `""` when none, up to 1000 characters) for context that helps whoever processes it, such as "the left one is the gift". The batch notes stay for context about the whole batch. Owners and editors write it on the photo's screen (`PATCH /api/images/:id` with `{"note": "…"}`; an empty string clears it); viewers and agent links read it. The note is never required, so taking a batch of photos quickly is not slowed down. Agents get it as `note` on each photo in both manifest forms, and the agent instructions tell them to follow it.
+Each photo has an optional note (`note`, `""` when none, up to 1000 characters) for context that helps whoever processes it, such as "the left one is the gift". The batch notes stay for context about the whole batch. Owners and editors write it on the photo's screen (`PATCH /api/images/:id` with `{"note": "…"}`; an empty string clears it); viewers and agent links read it. Photo notes, and the batch name and notes on **Details**, save on their own shortly after typing stops, when the field loses focus, and when the page is left or hidden; there is no Save button. Each field says *Saving…*, *Saved*, or *Not saved* with a **Retry** button, and unsaved text survives a redraw. `PATCH /api/batches/:id` changes only the fields it is sent, so a name save and a notes save cannot undo each other. The note is never required, so taking a batch of photos quickly is not slowed down. Agents get it as `note` on each photo in both manifest forms, and the agent instructions tell them to follow it.
 
 ### Automatic deletion (retention)
 

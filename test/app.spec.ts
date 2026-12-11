@@ -919,6 +919,20 @@ describe("photo note", () => {
   });
 });
 
+describe("batch details", () => {
+  it("saves the title and the notes independently, even when both saves arrive at once", async () => {
+    const batchId = await newBatch("Shelf");
+    const patch = (body: object) => call(`/api/batches/${batchId}`, { method: "PATCH", body: JSON.stringify(body) });
+    for (let i = 0; i < 5; i++) {
+      await Promise.all([patch({ title: `Shelf ${i}` }), patch({ notes: `Row ${i}` })]);
+      const saved = (await json(await call(`/api/batches/${batchId}`))).body.batch;
+      expect([saved.title, saved.notes]).toEqual([`Shelf ${i}`, `Row ${i}`]);
+    }
+    // An empty title keeps the old one; empty notes clear them.
+    expect((await json(await patch({ title: " ", notes: "" }))).body.batch).toEqual({ id: batchId, title: "Shelf 4", notes: "" });
+  });
+});
+
 describe("batch retention", () => {
   const ALICE = "alice@fdp.io";
   const BOB = "bob@fdp.io";
