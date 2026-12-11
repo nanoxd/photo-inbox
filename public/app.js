@@ -313,6 +313,8 @@ function renderImages(grants) {
           thumbnail(img.id),
           img.processed ? el("span", { className: "badge", textContent: markText(img.processed) }) : null,
           el("small", { textContent: photoName(img) }),
+          // The note's first line, so a note is noticed without opening the photo. It comes with the batch, so it costs no request.
+          img.note ? el("small", { className: "tile-note", textContent: img.note, title: img.note }) : null,
         ),
       ),
     ),

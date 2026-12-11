@@ -327,6 +327,17 @@ nav [aria-current="page"] {
 .grid small {
   margin-top: 4px;
 }
+.grid .tile-note {
+  margin-top: 0;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tile-note::before {
+  content: "✎ ";
+  color: var(--muted);
+}
 .grid .badge {
   position: absolute;
   top: 6px;

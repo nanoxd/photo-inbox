@@ -896,6 +896,8 @@ describe("photo note", () => {
     // Writing a note is activity on the batch.
     const batch = (await json(await call(`/api/batches/${batchId}`, {}, ALICE))).body;
     expect(batch.batch.updatedAt > "2026-01-01T00:00:00.000Z").toBe(true);
+    // The photo grid shows each note from this response, without a request per photo.
+    expect(batch.images.map((i: any) => [i.id, i.note])).toEqual([[a, "The left one is the gift."], [b, ""]]);
 
     expect((await setNote(a, { note: "mine now" }, VIC)).status).toBe(403);
     expect((await setNote(a, { note: "mine now" }, "carol@fdp.io")).status).toBe(404);
