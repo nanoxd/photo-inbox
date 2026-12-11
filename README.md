@@ -1,6 +1,6 @@
 # photo-inbox
 
-A private, web-based photo inbox for downstream AI work. You take or pick photos on a phone (iOS first, Android works too). They upload straight to a private R2 bucket and are grouped into **batches**. To hand a batch to an agent, you create an expiring, revocable, read-only **agent link** that serves a JSON manifest with stable image IDs, the image order, metadata, and download URLs.
+A private, web-based photo inbox for downstream AI work. You take or pick photos on a phone (iOS first, Android works too). They upload straight to a private R2 bucket and are grouped into **batches**. To hand a batch to an agent, you create an expiring, revocable **agent link** that serves a JSON manifest with stable image IDs, the image order, metadata, and download URLs. By default the agent can set and clear processed marks. Uncheck that permission for read-only access.
 
 The app does no AI interpretation and has no spreadsheet integration. Agents do that with the images.
 
@@ -80,6 +80,8 @@ The trash empties itself: as soon as at least one photo remains and every remain
 In the app each photo is called **Photo N**, where N is its `position` in the batch, the same number agents see in the manifest. The iPhone camera names every capture `image.jpg`, so filenames cannot tell photos apart. The original filename is kept: it is shown on the photo, listed in the manifest, and used for downloads. The app's photo grid lists the newest photo first, so a photo just taken appears right under the capture buttons; the manifest lists photos in upload order, oldest first.
 
 ### Agent links
+
+**Create link** shows how many uploaded photos have a ready JPEG, how many still need conversion or failed conversion, and any pending uploads. You can still share immediately. The link follows the live batch, so an agent needs to fetch the manifest again to see uploads that finish later.
 
 Creating a link returns `https://<host>/a/<token>/manifest.json` exactly once. Only a SHA-256 of the token is stored. Anyone holding the link can read that one batch until it expires (1 hour to 30 days) or is revoked. By default a link also lets the holder set and clear the processed mark (and nothing else); untick **Let the agent mark photos processed** when creating it for a fully read-only link. Every request re-checks the link in D1, so revoking it or deleting the batch takes effect immediately. For a long run, the owner can **Extend 7 days** (`PATCH /api/grants/:id` with `{"expiresInHours": 168}`, up to 30 days from now), even after the link expired; the URL stays the same. `expiresInHours` must be a JSON number, and the UI asks before extending, with a warning when the link has expired. An expired link can also be revoked, so it can never be extended again. A revoked link cannot be extended. Image bytes are streamed through the Worker, so R2 URLs are never handed out. Downloads are named `<filename without extension>-<image id>.<ext>` in `Content-Disposition` (UTF-8 in `filename*`, with an ASCII fallback), so photos that share a filename never collide, and the manifest gives the size and SHA-256 of both the original and the JPEG, so an agent copying photos elsewhere can check each one.
 

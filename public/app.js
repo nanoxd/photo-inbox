@@ -664,6 +664,29 @@ const LABELS = {
   done: "Uploaded",
 };
 
+function renderReadiness(incomplete) {
+  const uploaded = images.filter((img) => img.status === "uploaded" && !img.trashed);
+  const ready = uploaded.filter((img) => img.derivative === "ready").length;
+  const failed = uploaded.filter((img) => img.derivative === "failed").length;
+  const waiting = uploaded.length - ready - failed;
+  const summary = $("#grant-readiness");
+  summary.className = incomplete || failed || waiting ? "notice" : "";
+  const title = uploaded.length ? `JPEGs ready: ${ready} of ${uploaded.length}` : "No uploaded photos yet";
+  summary.replaceChildren(el("strong", { textContent: title }));
+  if (waiting) summary.append(el("small", { textContent: `Awaiting JPEG conversion: ${waiting}` }));
+  if (failed) summary.append(el("small", { textContent: `JPEG unavailable for ${failed} ${failed === 1 ? "photo" : "photos"}.` }));
+  if (incomplete) {
+    summary.append(
+      el("small", { textContent: `${incomplete} pending ${incomplete === 1 ? "upload" : "uploads"}. Agents only see finished uploads.` }),
+      el("a", { href: batchUrl("uploads"), textContent: "Review uploads" }),
+    );
+  }
+}
+
+$("#grant-dialog").addEventListener("toggle", (event) => {
+  if (event.newState === "open") loadBatch();
+});
+
 function renderQueue() {
   const visible = queue.filter((q) => q.batchId === currentBatchId);
   const unfinished = visible.filter((q) => q.state !== "done");
@@ -674,6 +697,7 @@ function renderQueue() {
     (img) => img.status === "pending" && !visible.some((q) => q.imageId === img.id || q.clientId === img.clientId),
   );
   const attention = stuck.length + pending.length;
+  if (page === "access") renderReadiness(unfinished.length + pending.length);
   $("#upload-link").hidden = currentRole === "viewer" || !(unfinished.length || pending.length);
   $("#upload-status").textContent = `${unfinished.length - stuck.length} uploading · ${attention} need attention`;
   $("#pending").replaceChildren(

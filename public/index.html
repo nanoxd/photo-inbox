@@ -114,7 +114,7 @@
             <h2>Agent links</h2>
             <button class="link" popovertarget="grant-dialog">Create link</button>
           </div>
-          <p class="meta">Anyone with a link can read this batch until it expires or you revoke it.</p>
+          <p class="meta">Anyone with a link can read this batch until it expires or you revoke it. By default, they can also set and clear processed marks.</p>
           <ul id="grants" class="list"></ul>
           <div id="new-link" class="notice" hidden>
             <p>Copy this link now; it is shown only once. The instructions include the link and tell the agent how to use it.</p>
@@ -159,6 +159,7 @@
         <button popovertarget="grant-dialog">Close</button>
       </div>
       <form id="new-grant">
+        <div id="grant-readiness" role="status"></div>
         <label>Label (optional)<input name="label" maxlength="200" /></label
         ><label
           >Expires after<select name="expiresInHours">
@@ -169,9 +170,13 @@
             <option value="720">30 days</option>
           </select></label
         >
-        <label><input type="checkbox" name="allowMarkProcessed" checked /> Let the agent mark photos processed</label
-        ><label><input type="checkbox" name="includeOriginals" /> Include originals</label
-        ><button class="primary">Create link</button>
+        <label><input type="checkbox" name="allowMarkProcessed" checked /> Let the agent mark photos processed
+          <small>The agent can also clear marks. Uncheck for read-only access. Marking all remaining photos done permanently empties Trash. Skipped photos prevent this.</small>
+        </label>
+        <label><input type="checkbox" name="includeOriginals" /> Include originals
+          <small>Originals may reveal GPS location. The shared JPEGs have location metadata removed.</small>
+        </label>
+        <button class="primary">Create link</button>
       </form>
     </div>
     <script type="module" src="/app.js"></script>
