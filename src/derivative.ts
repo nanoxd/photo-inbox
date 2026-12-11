@@ -16,7 +16,7 @@ type ImageRow = { id: string; batch_id: string; bytes: number; original_key: str
  * re-encodes as JPEG, and removes every EXIF/XMP/IPTC segment so GPS location
  * never leaves the private originals. Stores it in R2 and records it in D1.
  */
-export async function ensureDerivative(env: AppEnv, image: ImageRow): Promise<{ key: string } | { error: string }> {
+export async function ensureDerivative(env: AppEnv, image: ImageRow, source?: ReadableStream): Promise<{ key: string } | { error: string }> {
   if (image.derivative_key && (await env.PHOTOS.head(image.derivative_key))) {
     // JPEGs made before checksums were recorded get theirs the next time they are served.
     if (!image.derivative_sha256) {
@@ -33,14 +33,15 @@ export async function ensureDerivative(env: AppEnv, image: ImageRow): Promise<{ 
     await env.DB.prepare("UPDATE images SET derivative_error = ? WHERE id = ?").bind(error, image.id).run();
     return { error };
   };
-  if (image.bytes > IMAGES_INPUT_LIMIT) return fail("original_too_large_for_conversion");
-
-  const original = await env.PHOTOS.get(image.original_key);
-  if (!original) return fail("original_missing");
+  if (!source) {
+    if (image.bytes > IMAGES_INPUT_LIMIT) return fail("original_too_large_for_conversion");
+    source = (await env.PHOTOS.get(image.original_key))?.body;
+    if (!source) return fail("original_missing");
+  }
 
   let jpeg: Uint8Array;
   try {
-    jpeg = await scaledJpeg(env, original.body, DERIVATIVE_MAX_EDGE, 85);
+    jpeg = await scaledJpeg(env, source, DERIVATIVE_MAX_EDGE, 85);
   } catch (err) {
     console.error("derivative conversion failed", image.id, err);
     return fail("conversion_failed");

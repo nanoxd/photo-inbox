@@ -1,6 +1,6 @@
 import { Hono, type Context } from "hono";
 import { agentInstructions } from "./instructions";
-import { ensureDerivative, thumbnail } from "./derivative";
+import { ensureDerivative, IMAGES_INPUT_LIMIT, thumbnail } from "./derivative";
 import { deletePrefix, objectSha256, originalKey, thumbnailKey, uploadTarget } from "./storage";
 import { type AppEnv, MAX_UPLOAD_BYTES, downloadDisposition, isLocalHost, newId, newToken, normalizeContentType, nowIso, sha256Hex } from "./util";
 
@@ -572,13 +572,23 @@ api.post("/images/:id/complete", async (c) => {
   if (!access) return notFound(c);
   if (access.role === "viewer") return readOnly(c);
   const { image } = access;
-  if (image.status === "uploaded") return c.json({ image: publicImage(image) });
+  const large = image.bytes > IMAGES_INPUT_LIMIT;
+  // Re-selecting an older large photo can fill in its missing preview, never replace one.
+  if (image.status === "uploaded" && (!large || image.derivative_key)) return c.json({ image: publicImage(image) });
+  if (large && (!c.req.raw.body || c.req.header("Content-Type") !== "image/jpeg" || Number(c.req.header("Content-Length")) > IMAGES_INPUT_LIMIT)) {
+    return c.json({ error: "preview_required" }, 422);
+  }
 
   const head = await c.env.PHOTOS.head(image.original_key);
   if (!head) return c.json({ error: "object_missing" }, 409);
   if (head.size !== image.bytes || (await objectSha256(c.env, image.original_key)) !== image.sha256) {
-    await c.env.PHOTOS.delete(image.original_key);
+    if (image.status === "pending") await c.env.PHOTOS.delete(image.original_key);
     return c.json({ error: "object_mismatch" }, 422);
+  }
+  if (large) {
+    // Never serve client bytes directly: re-encode and strip metadata before publishing.
+    const result = await ensureDerivative(c.env, image, c.req.raw.body!);
+    if ("error" in result) return c.json(result, 502);
   }
   await c.env.DB.prepare("UPDATE images SET status = 'uploaded', uploaded_at = ? WHERE id = ? AND status = 'pending'")
     .bind(nowIso(), image.id)
@@ -601,7 +611,7 @@ api.delete("/images/:id", async (c) => {
   const { image } = access;
   if (image.status === "pending") {
     await c.env.DB.prepare("DELETE FROM images WHERE id = ?").bind(image.id).run();
-    await c.env.PHOTOS.delete(image.original_key);
+    await c.env.PHOTOS.delete([image.original_key, ...(image.derivative_key ? [image.derivative_key] : [])]);
     await touchBatch(c.env, image.batch_id);
     // The incomplete upload may have been all that kept the batch from being done.
     await purgeTrashIfProcessed(c.env, image.batch_id);

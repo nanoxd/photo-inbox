@@ -406,6 +406,7 @@ nav [aria-current="page"] {
 .state-failed,
 .state-interrupted {
   color: var(--bad);
+  grid-column: 1/-1;
 }
 .state-done {
   color: #bcf1d7;

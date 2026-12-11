@@ -10,7 +10,7 @@ async function api(path, options = {}) {
   const res = await fetch(`/api${path}`, {
     ...options,
     credentials: "same-origin",
-    headers: options.body ? { "Content-Type": "application/json", ...options.headers } : options.headers,
+    headers: typeof options.body === "string" ? { "Content-Type": "application/json", ...options.headers } : options.headers,
   });
   const body = res.headers.get("content-type")?.includes("json") ? await res.json() : null;
   if (!res.ok) {
@@ -500,6 +500,7 @@ async function revokeGrant(g) {
 /** @type {Array<{file: File, batchId: string, clientId: string, claim: Promise<(() => void) | null>, state: string, loaded: number, attempts: number, error?: string, imageId?: string, name?: string, xhr?: XMLHttpRequest, node?: HTMLElement}>} */
 const queue = [];
 let active = 0;
+let largeActive = false;
 
 // The queue lives in page memory, and a photo just taken with the camera may exist nowhere
 // else. So each queued file is also kept in this browser (IndexedDB) until the server has
@@ -552,8 +553,40 @@ function release(item) {
   return forgetFile(item.clientId);
 }
 
+const needsPreview = (file) => file.size > 20 * 1024 * 1024 && file.size <= 100 * 1024 * 1024;
+
+async function previewCopy(file) {
+  const canvas = document.createElement("canvas");
+  try {
+    const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+    try {
+      const scale = Math.min(1, 2048 / Math.max(bitmap.width, bitmap.height));
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "white";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    } finally {
+      bitmap.close();
+    }
+    const jpeg = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.94));
+    if (!jpeg) throw new Error("Encoding failed");
+    return jpeg;
+  } catch {
+    throw Object.assign(new Error("Can’t make a preview on this device. Select a smaller JPEG."), { status: 422 });
+  } finally {
+    canvas.width = canvas.height = 0;
+  }
+}
+
 function addFiles(files) {
   if (!currentBatchId) return;
+  const count = files.filter(needsPreview).length;
+  const warning = `${count} ${count === 1 ? "photo is" : "photos are"} over 20 MiB. Upload the originals plus smaller JPEGs for previews and agents? Cancel skips only the large photos.`;
+  if (count && !confirm(warning)) {
+    files = files.filter((file) => !needsPreview(file));
+  }
   for (const file of files) {
     const clientId = crypto.randomUUID().replaceAll("-", "");
     const item = enqueue(file, currentBatchId, clientId, claimUpload(clientId));
@@ -582,10 +615,13 @@ async function resumeUploads(user) {
 
 function pump() {
   while (active < CONCURRENCY) {
-    const item = queue.find((q) => q.state === "queued");
+    // Only one large bitmap at a time on memory-constrained phones.
+    const item = queue.find((q) => q.state === "queued" && (!largeActive || !needsPreview(q.file)));
     if (!item) break;
+    if (needsPreview(item.file)) largeActive = true;
     active++;
     upload(item).finally(() => {
+      if (needsPreview(item.file)) largeActive = false;
       active--;
       renderQueue();
       pump();
@@ -610,6 +646,12 @@ async function upload(item) {
       renderQueue();
     });
 
+    let copy;
+    if (needsPreview(item.file)) {
+      item.state = "resizing";
+      renderQueue();
+      copy = await previewCopy(item.file);
+    }
     item.state = "uploading";
     item.loaded = 0;
     renderQueue();
@@ -627,14 +669,14 @@ async function upload(item) {
         sha256: item.sha256,
       }),
     });
-    item.imageId = image.id;
+    item.imageId = target ? image.id : undefined;
     item.name = photoName(image);
     item.duplicate = duplicate;
-    if (target) {
-      await put(item, target);
+    if (target || (copy && image.derivative !== "ready")) {
+      if (target) await put(item, target);
       item.state = "verifying";
       renderQueue();
-      await api(`/images/${image.id}/complete`, { method: "POST" });
+      await api(`/images/${image.id}/complete`, { method: "POST", body: copy });
     }
     item.loaded = item.file.size;
     item.state = "done";
@@ -649,7 +691,8 @@ async function upload(item) {
     }
     const permanent =
       err.status && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 409 && err.status !== 429;
-    item.error = err.message;
+    if (item.state === "resizing") item.previewError = err.message;
+    else item.error = err.message;
     // The batch or the upload is gone, or this user may no longer add to it: nothing left to resume.
     if (err.status === 403 || err.status === 404) release(item);
     if (document.visibilityState === "hidden") {
@@ -696,6 +739,7 @@ function put(item, target) {
 
 function retry(item) {
   item.attempts = 0;
+  item.previewError = undefined;
   item.state = "queued";
   renderQueue();
   pump();
@@ -722,6 +766,7 @@ const LABELS = {
   queued: "Waiting",
   waiting: "Waiting",
   hashing: "Preparing",
+  resizing: "Making preview",
   uploading: "Uploading",
   verifying: "Verifying",
   retrying: "Retrying soon",
@@ -805,7 +850,8 @@ function renderQueue() {
       .concat(visible.filter((q) => q.state === "done").slice(-3))
       .map((q) => {
         const pct = q.file.size ? Math.round((q.loaded / q.file.size) * 100) : 0;
-        const status = q.state === "done" && q.duplicate ? "Already in batch" : LABELS[q.state];
+        let status = q.state === "done" && q.duplicate ? "Already in batch" : LABELS[q.state];
+        if (q.state === "failed" && q.previewError) status = q.previewError;
         return el(
           "li",
           {},
