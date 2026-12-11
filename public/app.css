@@ -268,6 +268,10 @@ nav [aria-current="page"] {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
+}
+#upload-link b {
+  white-space: nowrap;
 }
 #new-link button {
   margin: 8px 8px 0 0;
@@ -371,6 +375,10 @@ nav [aria-current="page"] {
   grid-template-columns: 1fr auto;
   align-items: center;
   gap: 6px;
+}
+.queue .upload-error {
+  grid-column: 1/-1;
+  overflow-wrap: anywhere;
 }
 .queue progress {
   grid-column: 1/-1;
