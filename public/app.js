@@ -593,18 +593,22 @@ function pump() {
   }
 }
 
-async function sha256Hex(file) {
-  const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
+import { preparePhoto, PhotoReadError } from "./prepare.js";
 
 async function upload(item) {
   item.attempts++;
   item.error = undefined;
+  item.readError = undefined;
   try {
-    item.state = "hashing";
-    renderQueue();
-    item.sha256 ??= await sha256Hex(item.file);
+    item.state = "waiting";
+    let lastUpdate = -100;
+    item.sha256 ??= await preparePhoto(item.file, (loaded) => {
+      if (loaded && loaded < item.file.size && performance.now() - lastUpdate < 100) return;
+      if (loaded) lastUpdate = performance.now();
+      item.state = "hashing";
+      item.loaded = loaded;
+      renderQueue();
+    });
 
     item.state = "uploading";
     item.loaded = 0;
@@ -638,6 +642,11 @@ async function upload(item) {
     if (item.batchId === currentBatchId) loadBatch().catch(() => {});
   } catch (err) {
     item.xhr = undefined;
+    if (err instanceof PhotoReadError) {
+      item.readError = err.message;
+      item.state = "failed";
+      return;
+    }
     const permanent =
       err.status && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 409 && err.status !== 429;
     item.error = err.message;
@@ -711,6 +720,7 @@ async function discard(item) {
 
 const LABELS = {
   queued: "Waiting",
+  waiting: "Waiting",
   hashing: "Preparing",
   uploading: "Uploading",
   verifying: "Verifying",
@@ -799,11 +809,12 @@ function renderQueue() {
         return el(
           "li",
           {},
+          q.readError ? el("small", { className: "read-error", textContent: q.readError }) : null,
           el("span", { textContent: `${q.name ?? q.file.name} · ${fmtBytes(q.file.size)}` }),
           el(
             "span",
             { className: `state-${q.state}`, title: q.error ?? "" },
-            q.state === "uploading" ? `${status} ${pct}%` : status,
+            q.state === "hashing" || q.state === "uploading" ? `${status} ${pct}%` : status,
             ...(q.state === "failed" || q.state === "interrupted"
               ? [action("Retry", () => retry(q)), action("Discard", () => discard(q), "danger")]
               : []),

@@ -399,6 +399,10 @@ nav [aria-current="page"] {
 .queue button {
   margin-left: 6px;
 }
+.read-error {
+  grid-column: 1/-1;
+  color: var(--bad);
+}
 .state-failed,
 .state-interrupted {
   color: var(--bad);
