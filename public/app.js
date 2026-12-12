@@ -45,7 +45,13 @@ let gridReturnY = 0;
 // iPhone camera captures all arrive named image.jpg, so the app names photos by their place in
 // the batch, the same number agents see as position. The original filename is kept for downloads.
 const photoName = (img) => `Photo ${img.position}`;
+// Skipped counts as handled for agents, but for people it is a to-do, so the UI keeps it apart from Processed.
 const markText = (mark) => (mark.outcome === "skipped" ? "↷ Skipped" : "✓ Processed");
+const markState = (mark) => (!mark ? "Unprocessed" : mark.outcome === "skipped" ? "Skipped" : "Processed");
+const badgeClass = (mark) => (!mark ? "badge todo" : mark.outcome === "skipped" ? "badge skipped" : "badge");
+// "5 processed, 1 skipped of 11", or "5 of 11 processed" when nothing is skipped.
+const progressText = (processed, skipped, total) =>
+  skipped ? `${processed} processed, ${skipped} skipped of ${total}` : `${processed} of ${total} processed`;
 const roleName = { owner: "Owner", editor: "Can edit", viewer: "Can view" };
 const shortDate = (iso) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 // loading comes before src: Safari starts the download when src is assigned, so setting loading afterwards loads every photo at once.
@@ -174,7 +180,7 @@ async function loadBatches() {
               "div",
               {},
               el("strong", { textContent: b.title }),
-              el("small", { textContent: `${b.processedCount} of ${b.uploadedCount} processed` }),
+              el("small", { textContent: progressText(b.processedCount - b.skippedCount, b.skippedCount, b.uploadedCount) }),
               b.role !== "owner" ? el("small", { textContent: `${b.ownerEmail} shared this batch · ${roleName[b.role]}` }) : null,
               b.pendingCount || b.failedCount
                 ? el("span", { className: "attention", textContent: "Uploads need attention" })
@@ -310,11 +316,12 @@ function renderImages(grants) {
       "Moved to Trash. ",
       action("Undo", () => restoreImage(undo)),
     );
-  $("#photo-count").textContent = `${uploaded.filter((img) => img.processed).length} of ${uploaded.length} processed`;
+  const tally = (state) => uploaded.filter((img) => markState(img.processed) === state).length;
+  $("#photo-count").textContent = progressText(tally("Processed"), tally("Skipped"), uploaded.length);
   for (const b of $("#filters").children) b.setAttribute("aria-pressed", String(b.textContent === filter));
   // Newest first, so a photo just taken appears right under the capture buttons instead of
   // below every older photo. Agents still get the batch in upload order from the manifest.
-  const shown = uploaded.filter((img) => filter === "All" || Boolean(img.processed) === (filter === "Processed")).reverse();
+  const shown = uploaded.filter((img) => filter === "All" || markState(img.processed) === filter).reverse();
   $("#images").replaceChildren(
     ...shown.map((img) =>
       el(
@@ -324,7 +331,7 @@ function renderImages(grants) {
           "a",
           { href: batchUrl(`photo/${img.id}`) },
           thumbnail(img.id),
-          img.processed ? el("span", { className: "badge", textContent: markText(img.processed) }) : null,
+          img.processed ? el("span", { className: badgeClass(img.processed), textContent: markText(img.processed) }) : null,
           el("small", { textContent: photoName(img) }),
           // The note's first line, so a note is noticed without opening the photo. It comes with the batch, so it costs no request.
           img.note ? el("small", { className: "tile-note", textContent: img.note, title: img.note }) : null,
@@ -354,7 +361,7 @@ function renderImages(grants) {
     "p",
     { className: "status" },
     el("span", {
-      className: img.processed ? "badge" : "badge todo",
+      className: badgeClass(img.processed),
       textContent: img.processed ? markText(img.processed) : "Unprocessed",
     }),
   );

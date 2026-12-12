@@ -234,6 +234,10 @@ nav [aria-current="page"] {
   background: #163c30;
   color: #bcf1d7;
 }
+.badge.skipped {
+  background: #44351e;
+  color: #ffdb9e;
+}
 .badge.todo {
   background: var(--surface);
   color: var(--ink);

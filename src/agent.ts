@@ -30,7 +30,7 @@ const PAGING_NOTE =
   "and stop once a pass lists no photo you have not already handled: a read-only link, or photos you leave unmarked, keep counts.unprocessed above 0. counts covers the whole batch.";
 
 const SKIP_NOTE =
-  "If a photo cannot be processed, PUT its processed URL with the JSON body {\"outcome\":\"skipped\",\"reason\":\"...\"} instead, so people see why. processed.outcome is \"done\" or \"skipped\"; a skipped photo is handled (it counts as processed and is left out of processed=false), but the batch's trash is only emptied once every photo is done. An existing mark is kept whole, so check processed.outcome in the response: to change a mark, DELETE it first.";
+  "If a photo cannot be processed, PUT its processed URL with the JSON body {\"outcome\":\"skipped\",\"reason\":\"...\"} instead, so people see why. processed.outcome is \"done\" or \"skipped\"; a skipped photo is handled (it counts as processed, and in counts.skipped, and is left out of processed=false), but the batch's trash is only emptied once every photo is done. An existing mark is kept whole, so check processed.outcome in the response: to change a mark, DELETE it first.";
 
 const NO_STORE = {
   "Cache-Control": "private, no-store",
@@ -98,12 +98,12 @@ agent.get("/:token/manifest.json", async (c) => {
        WHERE position > ?2 AND (?3 IS NULL OR (processed_at IS NOT NULL) = ?3) ORDER BY position LIMIT ?4`,
     ).bind(batch.id, Number(after ?? 0), processed === undefined ? null : processed === "true" ? 1 : 0, limit === undefined ? -1 : Number(limit) + 1),
     c.env.DB.prepare(
-      "SELECT COUNT(*) AS total, COUNT(processed_at) AS processed FROM images WHERE batch_id = ? AND status = 'uploaded' AND deleted_at IS NULL",
+      "SELECT COUNT(*) AS total, COUNT(processed_at) AS processed, COUNT(processed_skip_reason) AS skipped FROM images WHERE batch_id = ? AND status = 'uploaded' AND deleted_at IS NULL",
     ).bind(batch.id),
   ]);
   const more = limit !== undefined && rows.length > Number(limit);
   const results = (more ? rows.slice(0, -1) : rows) as (ImageRow & { idx: number })[];
-  const counts = countsResult.results[0] as { total: number; processed: number };
+  const counts = countsResult.results[0] as { total: number; processed: number; skipped: number };
   const base = `${new URL(c.req.url).origin}/a/${c.req.param("token")}`;
   let next: string | null = null;
   if (more) {
@@ -123,8 +123,8 @@ agent.get("/:token/manifest.json", async (c) => {
       markedBy: `agent:${grant.id}`,
       label: grant.label,
     },
-    // Whole batch, whatever the filters.
-    counts: { total: counts.total, processed: counts.processed, unprocessed: counts.total - counts.processed },
+    // Whole batch, whatever the filters. processed includes skipped photos; skipped is that part of it.
+    counts: { total: counts.total, processed: counts.processed, skipped: counts.skipped, unprocessed: counts.total - counts.processed },
     // Images in this response.
     imageCount: results.length,
     // The next page with the same filters, or null when this is the last.
