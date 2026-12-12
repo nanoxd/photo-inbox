@@ -396,8 +396,11 @@ nav [aria-current="page"] {
   width: 100%;
   accent-color: var(--blue);
 }
-.queue button {
-  margin-left: 6px;
+.upload-actions {
+  grid-column: 1/-1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 .read-error {
   grid-column: 1/-1;

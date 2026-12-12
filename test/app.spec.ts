@@ -175,11 +175,14 @@ describe("uploads", () => {
 
   it("rejects unsupported types and reuse of a clientId for different bytes", async () => {
     const batchId = await newBatch();
-    const bad = await call(`/api/batches/${batchId}/uploads`, {
-      method: "POST",
-      body: JSON.stringify({ clientId: "client-svg1", filename: "x.svg", contentType: "image/svg+xml", bytes: 10, sha256: "a".repeat(64) }),
-    });
-    expect(bad.status).toBe(415);
+    for (const [filename, contentType] of [["x.svg", "image/svg+xml"], ["x.jpg", "image/avif"], ["x.dng", ""], ["x.avif", "application/octet-stream"]]) {
+      const bad = await call(`/api/batches/${batchId}/uploads`, {
+        method: "POST",
+        body: JSON.stringify({ clientId: "client-bad", filename, contentType, bytes: 10, sha256: "a".repeat(64) }),
+      });
+      expect(bad.status).toBe(415);
+      expect(await bad.json()).toEqual({ error: "unsupported_type" });
+    }
     const heic = await json(
       await call(`/api/batches/${batchId}/uploads`, {
         method: "POST",

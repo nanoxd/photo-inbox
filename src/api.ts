@@ -2,7 +2,8 @@ import { Hono, type Context } from "hono";
 import { agentInstructions } from "./instructions";
 import { ensureDerivative, IMAGES_INPUT_LIMIT, thumbnail } from "./derivative";
 import { deletePrefix, objectSha256, originalKey, thumbnailKey, uploadTarget } from "./storage";
-import { type AppEnv, MAX_UPLOAD_BYTES, downloadDisposition, isLocalHost, newId, newToken, normalizeContentType, nowIso, sha256Hex } from "./util";
+import { type AppEnv, MAX_UPLOAD_BYTES, downloadDisposition, isLocalHost, newId, newToken, nowIso, sha256Hex } from "./util";
+import { normalizeContentType } from "../public/formats.js";
 
 /**
  * Signed-in user API. Signing in through Cloudflare Access only identifies the
