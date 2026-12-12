@@ -324,6 +324,20 @@ nav [aria-current="page"] {
   aspect-ratio: 1.6;
   object-fit: cover;
 }
+@media (prefers-reduced-motion: no-preference) {
+  .grid img.landed {
+    animation: land 240ms ease-out;
+  }
+  @keyframes land {
+    from {
+      transform: translateY(-5px) scale(0.94);
+      opacity: 0.86;
+    }
+    62% {
+      transform: translateY(1px) scale(1.012);
+    }
+  }
+}
 .grid small {
   margin-top: 4px;
 }
