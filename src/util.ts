@@ -41,27 +41,4 @@ export function isLocalHost(url: URL): boolean {
   return url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]";
 }
 
-/** Content types the Images binding can decode, mapped from common file extensions. */
-const EXTENSION_TYPES: Record<string, string> = {
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  png: "image/png",
-  webp: "image/webp",
-  gif: "image/gif",
-  heic: "image/heic",
-  heif: "image/heif",
-  tif: "image/tiff",
-  tiff: "image/tiff",
-};
-export const ALLOWED_TYPES = new Set(Object.values(EXTENSION_TYPES));
 export const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
-
-/** Some browsers report an empty type for HEIC files; fall back to the extension. */
-export function normalizeContentType(contentType: string, filename: string): string | null {
-  const type = contentType.trim().toLowerCase();
-  if (ALLOWED_TYPES.has(type)) return type;
-  if (type === "image/jpg") return "image/jpeg";
-  const ext = filename.split(".").pop()?.toLowerCase() ?? "";
-  if ((type === "" || type === "application/octet-stream") && EXTENSION_TYPES[ext]) return EXTENSION_TYPES[ext];
-  return null;
-}

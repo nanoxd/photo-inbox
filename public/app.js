@@ -1,5 +1,6 @@
 // Owner UI. Served only behind Cloudflare Access; every /api call is also checked by the Worker.
 import { autosaver } from "./autosave.js";
+import { normalizeContentType } from "./formats.js";
 import { watchUpload } from "./upload-timeout.js";
 
 const $ = (sel) => document.querySelector(sel);
@@ -523,10 +524,17 @@ async function uploadStore(mode, request) {
     tx.onerror = tx.onabort = () => reject(tx.error);
   });
 }
-const keepFile = async ({ file, batchId, clientId }) => {
-  const { email: user } = await me;
-  await uploadStore("readwrite", (s) => s.put({ clientId, batchId, user, file, addedAt: Date.now() }));
-};
+async function keepFile(item, rejected = false) {
+  const { file, batchId, clientId } = item;
+  try {
+    const { email: user } = await me;
+    await uploadStore("readwrite", (s) => s.put({ clientId, batchId, user, file, rejected, addedAt: Date.now() }));
+    item.backup = "saved";
+  } catch {
+    item.backup = "failed";
+    renderQueue();
+  }
+}
 const forgetFile = (clientId) => uploadStore("readwrite", (s) => s.delete(clientId)).catch(() => {});
 
 // A tab holds this lock for as long as a file is in its queue, so a second tab that loads
@@ -541,8 +549,12 @@ function claimUpload(clientId) {
   });
 }
 
-function enqueue(file, batchId, clientId, claim) {
+function enqueue(file, batchId, clientId, claim, rejected = false) {
   const item = { file, batchId, clientId, claim, state: "queued", loaded: 0, attempts: 0 };
+  if (rejected || !normalizeContentType(file.type, file.name)) {
+    item.state = "failed";
+    item.unsupported = true;
+  }
   queue.push(item);
   return item;
 }
@@ -553,7 +565,7 @@ function release(item) {
   return forgetFile(item.clientId);
 }
 
-const needsPreview = (file) => file.size > 20 * 1024 * 1024 && file.size <= 100 * 1024 * 1024;
+const needsPreview = (file) => file.size > 20 * 1024 * 1024 && file.size <= 100 * 1024 * 1024 && normalizeContentType(file.type, file.name) !== null;
 
 async function previewCopy(file) {
   const canvas = document.createElement("canvas");
@@ -590,10 +602,7 @@ function addFiles(files) {
   for (const file of files) {
     const clientId = crypto.randomUUID().replaceAll("-", "");
     const item = enqueue(file, currentBatchId, clientId, claimUpload(clientId));
-    keepFile(item).catch(() => {
-      item.notSaved = true;
-      renderQueue();
-    });
+    keepFile(item);
   }
   renderQueue();
   pump();
@@ -607,7 +616,7 @@ async function resumeUploads(user) {
   });
   for (const entry of kept.filter((k) => k.user === user).sort((a, b) => a.addedAt - b.addedAt)) {
     const claim = claimUpload(entry.clientId);
-    if (await claim) enqueue(entry.file, entry.batchId, entry.clientId, claim);
+    if (await claim) enqueue(entry.file, entry.batchId, entry.clientId, claim, entry.rejected).backup = "saved";
   }
   renderQueue();
   pump();
@@ -689,13 +698,23 @@ async function upload(item) {
       item.state = "failed";
       return;
     }
+    if (err.status === 415 && err.message === "unsupported_type") {
+      // A newer Worker can reject a type this open tab still accepts.
+      item.unsupported = true;
+      item.state = "failed";
+      keepFile(item, true);
+      return;
+    }
     const permanent =
       err.status && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 409 && err.status !== 429;
     if (item.state === "resizing") item.previewError = err.message;
     else item.error = err.message;
     // The batch or the upload is gone, or this user may no longer add to it: nothing left to resume.
-    if (err.status === 403 || err.status === 404) release(item);
-    if (document.visibilityState === "hidden") {
+    if (err.status === 403 || err.status === 404) {
+      release(item);
+      item.backup = "failed";
+    }
+    if (!permanent && document.visibilityState === "hidden") {
       // The browser suspended or killed the request while the page was in the background.
       item.state = "interrupted";
     } else if (!permanent && item.attempts < MAX_ATTEMPTS) {
@@ -745,9 +764,15 @@ function retry(item) {
   pump();
 }
 
+function saveCopy(file) {
+  const href = URL.createObjectURL(file);
+  el("a", { href, download: file.name }).click();
+  setTimeout(() => URL.revokeObjectURL(href), 60_000);
+}
+
 /** Gives up on a stuck upload: removes its incomplete photo and the copy kept in this browser. */
 async function discard(item) {
-  if (!confirm(`Discard the upload of ${item.name ?? item.file.name}?`)) return;
+  if (!confirm(`Discard ${item.name ?? item.file.name} and its browser copy? Make sure you have the original saved elsewhere.`)) return;
   const pending = images.find((img) => img.status === "pending" && img.clientId === item.clientId);
   const imageId = item.imageId ?? pending?.id;
   if (imageId) {
@@ -798,10 +823,13 @@ $("#grant-dialog").addEventListener("toggle", (event) => {
   if (event.newState === "open") loadBatch();
 });
 
+const needsAttention = (q) => q.state === "failed" || q.state === "interrupted";
+
 function renderQueue() {
   const visible = queue.filter((q) => q.batchId === currentBatchId);
   const unfinished = visible.filter((q) => q.state !== "done");
-  const stuck = visible.filter((q) => q.state === "failed" || q.state === "interrupted");
+  const stuck = visible.filter(needsAttention);
+  const retryable = stuck.filter((q) => !q.unsupported);
   const done = visible.length - unfinished.length;
   // A resumed upload is known by its clientId before the server has answered with the image id.
   const pending = images.filter(
@@ -810,10 +838,11 @@ function renderQueue() {
   const attention = stuck.length + pending.length;
   if (page === "access") renderReadiness(unfinished.length + pending.length);
   $("#upload-link").hidden = currentRole === "viewer" || !(unfinished.length || pending.length);
-  $("#upload-status").textContent = `${unfinished.length - stuck.length} uploading · ${attention} need attention`;
-  const unsaved = unfinished.some((q) => q.notSaved);
-  const warning = "Can’t save a backup on this device. Keep this page open until uploads finish. After a reload, select missing photos again.";
+  $("#upload-status").textContent = `${unfinished.length - stuck.length} uploading · ${attention} ${attention === 1 ? "needs" : "need"} attention`;
+  const unsaved = unfinished.some((q) => q.backup === "failed");
+  const warning = "No browser backup. You could lose a camera photo if you leave. Keep this page open or save a copy now.";
   if (unsaved) $("#upload-status").append(el("small", { textContent: warning }));
+  if (stuck.some((q) => q.unsupported)) $("#upload-status").append(el("small", { textContent: "Unsupported format. Choose a JPEG copy instead." }));
   $("#pending").replaceChildren(
     ...pending.map((img) =>
       el(
@@ -840,9 +869,9 @@ function renderQueue() {
       : stuck.length
         ? `${stuck.length} upload${stuck.length > 1 ? "s" : ""} did not finish. ${done} of ${visible.length} uploaded.`
         : `Uploading ${done} of ${visible.length} finished. Keep this page open.`;
-  if (stuck.length)
-    summary.append(" ", el("button", { type: "button", textContent: "Retry all", onclick: () => stuck.forEach(retry) }));
-  if (unsaved) summary.append(el("p", { textContent: warning }));
+  if (retryable.length)
+    summary.append(" ", action("Retry all", () => retryable.forEach(retry)));
+  if (unsaved) summary.append(el("p", { className: "notice", textContent: warning }));
 
   $("#queue").replaceChildren(
     ...visible
@@ -850,23 +879,31 @@ function renderQueue() {
       .concat(visible.filter((q) => q.state === "done").slice(-3))
       .map((q) => {
         const pct = q.file.size ? Math.round((q.loaded / q.file.size) * 100) : 0;
+        const noBackup = q.backup === "failed" && q.state !== "done";
         let status = q.state === "done" && q.duplicate ? "Already in batch" : LABELS[q.state];
+        if (q.unsupported) status = "Unsupported format";
         if (q.state === "failed" && q.previewError) status = q.previewError;
         return el(
           "li",
           {},
           q.readError ? el("small", { className: "read-error", textContent: q.readError }) : null,
-          el("span", { textContent: `${q.name ?? q.file.name} · ${fmtBytes(q.file.size)}` }),
+          el("span", { textContent: `${q.name ?? q.file.name} · ${fmtBytes(q.file.size)}${noBackup ? " · No backup" : ""}` }),
           el(
             "span",
             { className: `state-${q.state}`, title: q.error ?? "" },
             q.state === "hashing" || q.state === "uploading" ? `${status} ${pct}%` : status,
-            ...(q.state === "failed" || q.state === "interrupted"
-              ? [action("Retry", () => retry(q)), action("Discard", () => discard(q), "danger")]
-              : []),
           ),
-          el("progress", { max: 100, value: q.state === "done" ? 100 : pct }),
+          q.unsupported
+            ? el("small", { className: "upload-error", textContent: "Export the original as JPEG, then choose the JPEG in Photos." })
+            : el("progress", { max: 100, value: q.state === "done" ? 100 : pct }),
           q.error && q.state !== "done" ? el("small", { className: "upload-error", textContent: q.error }) : null,
+          needsAttention(q) || noBackup ? el(
+            "div",
+            { className: "upload-actions" },
+            needsAttention(q) && !q.unsupported ? action("Retry", () => retry(q)) : null,
+            q.unsupported || noBackup ? action("Save a copy", () => saveCopy(q.file)) : null,
+            needsAttention(q) ? action("Discard", () => discard(q), "danger") : null,
+          ) : null,
         );
       }),
   );
@@ -883,7 +920,7 @@ document.addEventListener("visibilitychange", () => {
   renderQueue();
 });
 window.addEventListener("beforeunload", (e) => {
-  if (queue.some((q) => q.state !== "done" && q.state !== "failed")) e.preventDefault();
+  if (queue.some((q) => q.state !== "done" && (q.state !== "failed" || q.backup !== "saved"))) e.preventDefault();
 });
 // Typed text is saved when the page is hidden or closed; keepalive lets the save outlive the page.
 document.addEventListener("visibilitychange", () => {

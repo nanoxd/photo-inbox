@@ -4,6 +4,7 @@
     "lib": ["es2024"],
     "module": "es2022",
     "moduleResolution": "bundler",
+    "allowJs": true,
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true,
