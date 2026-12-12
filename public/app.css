@@ -395,6 +395,35 @@ nav [aria-current="page"] {
 .detail-actions + .detail-actions {
   margin-top: 24px;
 }
+#queue-summary.complete {
+  position: relative;
+  padding-right: 32px;
+}
+#queue-summary.complete::after {
+  content: "✓";
+  position: absolute;
+  top: 0;
+  right: 5px;
+  width: 22px;
+  border-radius: 50%;
+  background: #163c30;
+  color: #bcf1d7;
+  font: bold 16px/22px system-ui;
+  text-align: center;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #queue-summary.complete::after {
+    animation: uploadComplete 260ms ease-out;
+  }
+  @keyframes uploadComplete {
+    from {
+      transform: scale(0.82) rotate(-5deg);
+    }
+    55% {
+      transform: scale(1.07) rotate(2deg);
+    }
+  }
+}
 .queue li {
   display: grid;
   grid-template-columns: 1fr auto;
