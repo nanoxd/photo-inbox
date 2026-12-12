@@ -533,7 +533,7 @@ describe("agent links", () => {
       [p1, 0],
       [p3, 2],
     ]);
-    expect(first.counts).toEqual({ total: 4, processed: 1, unprocessed: 3 });
+    expect(first.counts).toEqual({ total: 4, processed: 1, skipped: 0, unprocessed: 3 });
     expect(first.imageCount).toBe(2);
     const second = await page(new URL(first.next).search);
     expect(view(second)).toEqual([[p4, 3]]);
@@ -556,7 +556,7 @@ describe("agent links", () => {
     const compact = await page("?compact=1&processed=false&limit=2");
     expect(compact.schema).toBe("photo-inbox.manifest.compact.v1");
     expect(compact.images.map((i: any) => i.id)).toEqual([p1, p3]);
-    expect(compact.counts).toEqual({ total: 4, processed: 1, unprocessed: 3 });
+    expect(compact.counts).toEqual({ total: 4, processed: 1, skipped: 0, unprocessed: 3 });
     expect(new URL(compact.next).searchParams.get("compact")).toBe("1");
     expect((await page(new URL(compact.next).search)).images.map((i: any) => i.id)).toEqual([p4]);
   });
@@ -868,6 +868,10 @@ describe("processed mark", () => {
     expect(view.images.find((i: any) => i.id === a).processed).toEqual(skipped.body.processed);
     const done = await json(await mark(b, "PUT", BOB));
     expect(done.body.image.processed).toMatchObject({ by: BOB, outcome: "done", reason: null });
+    // A skip counts as processed for agents, and both counts say how much of that was skipped.
+    expect((await json(await call(agentPath(grant.manifestUrl)))).body.counts).toEqual({ total: 2, processed: 2, skipped: 1, unprocessed: 0 });
+    const listed = (await json(await call("/api/batches", {}, BOB))).body.batches.find((x: any) => x.id === batchId);
+    expect(listed).toMatchObject({ uploadedCount: 2, processedCount: 2, skippedCount: 1 });
 
     // Clearing a skip clears its reason, so the photo can be marked done afterwards.
     await call(`${base}/images/${a}/processed`, { method: "DELETE" });
