@@ -116,6 +116,7 @@ async function route() {
     currentRole = null;
     filter = "All";
     undoId = null;
+    $("#queue-summary").classList.remove("complete");
   }
   currentBatchId = id;
   photoId = match?.[3];
@@ -643,7 +644,7 @@ function pump() {
     upload(item).finally(() => {
       if (needsPreview(item.file)) largeActive = false;
       active--;
-      renderQueue();
+      renderQueue(item);
       pump();
     });
   }
@@ -836,7 +837,7 @@ $("#grant-dialog").addEventListener("toggle", (event) => {
 
 const needsAttention = (q) => q.state === "failed" || q.state === "interrupted";
 
-function renderQueue() {
+function renderQueue(settled) {
   const visible = queue.filter((q) => q.batchId === currentBatchId);
   const unfinished = visible.filter((q) => q.state !== "done");
   const stuck = visible.filter(needsAttention);
@@ -872,7 +873,11 @@ function renderQueue() {
     ),
   );
   const summary = $("#queue-summary");
-  summary.className = stuck.length ? "summary warn" : "summary";
+  summary.classList.add("summary");
+  summary.classList.toggle("warn", stuck.length > 0);
+  // A refresh or discarding a failed file isn't a successful upload. Keep the check through redraws.
+  if (page !== "uploads" || !done || unfinished.length || pending.length) summary.classList.remove("complete");
+  else if (settled?.batchId === currentBatchId && settled.state === "done") summary.classList.add("complete");
   summary.textContent = !visible.length
     ? ""
     : unfinished.length === 0
