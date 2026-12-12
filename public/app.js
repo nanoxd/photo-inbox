@@ -1,6 +1,7 @@
 // Owner UI. Served only behind Cloudflare Access; every /api call is also checked by the Worker.
 import { autosaver } from "./autosave.js";
 import { normalizeContentType } from "./formats.js";
+import { clearUndoAfterTyping } from "./undo-history.js";
 import { watchUpload } from "./upload-timeout.js";
 
 const $ = (sel) => document.querySelector(sel);
@@ -1080,7 +1081,12 @@ $("#delete-batch").addEventListener("click", async () => {
   location.hash = "";
 });
 
+// Typing stays undoable only while its field is focused, so shaking the phone later does not offer "Undo Typing".
+clearUndoAfterTyping();
+
 window.addEventListener("hashchange", () => {
+  // Every route shows another screen; a field left focused on the hidden one would keep the keyboard and its typing undoable.
+  if (document.activeElement?.matches("input, textarea")) document.activeElement.blur();
   autosave.flushAll();
   route().catch(showError);
   renderQueue();
