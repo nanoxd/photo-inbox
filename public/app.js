@@ -192,7 +192,7 @@ async function loadBatches() {
 /** The last response for each batch opened, so switching its tabs or coming back to it draws at once. */
 const batchCache = new Map();
 let lastLoad = 0;
-async function loadBatch(navigating = false) {
+async function loadBatch(navigating = false, landedId) {
   const id = currentBatchId;
   if (!id) return;
   const load = ++lastLoad;
@@ -200,12 +200,23 @@ async function loadBatch(navigating = false) {
   const data = await api(`/batches/${id}`);
   if (saves !== savedEdits) {
     // A save finished meanwhile, and this response may not include it.
-    if (id === currentBatchId && load === lastLoad) await loadBatch(navigating);
+    if (id === currentBatchId && load === lastLoad) await loadBatch(navigating, landedId);
     return;
   }
   batchCache.set(id, data);
   if (id !== currentBatchId || load !== lastLoad) return;
   renderBatch(data, navigating);
+  // Only the upload's own refresh can animate the first tile, never a filter or a return to the grid.
+  if (landedId && page === "photos" && !window.scrollY) {
+    const first = $("#images a");
+    if (first?.hash !== batchUrl(`photo/${landedId}`)) return;
+    const photo = first.querySelector("img");
+    const settle = () => {
+      if (photo.isConnected && !document.hidden && !window.scrollY) photo.classList.add("landed");
+    };
+    if (photo.complete && photo.naturalWidth) settle();
+    else photo.addEventListener("load", settle, { once: true });
+  }
 }
 
 function renderBatch({ batch, images: result, grants, members, shareRoles }, navigating) {
@@ -690,7 +701,7 @@ async function upload(item) {
     item.loaded = item.file.size;
     item.state = "done";
     release(item);
-    if (item.batchId === currentBatchId) loadBatch().catch(() => {});
+    if (item.batchId === currentBatchId) loadBatch(false, target && !duplicate ? image.id : undefined).catch(() => {});
   } catch (err) {
     item.xhr = undefined;
     if (err instanceof PhotoReadError) {
