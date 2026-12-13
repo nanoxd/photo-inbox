@@ -1046,6 +1046,8 @@ $("#new-grant").addEventListener("submit", async (e) => {
   newLinkInstructions = instructions;
   $("#new-link").hidden = false;
   await loadBatch();
+  // The link is shown only once, so bring it into view above the links list instead of leaving it where the form was.
+  $("#new-link").scrollIntoView({ block: "nearest" });
 });
 let newLinkInstructions = "";
 $("#copy-instructions").addEventListener("click", async () => {
