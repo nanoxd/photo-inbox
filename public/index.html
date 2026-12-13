@@ -65,6 +65,7 @@
           </nav>
         </div>
         <section data-panel="photos">
+          <p id="trashed" class="meta" role="status" hidden></p>
           <p class="notice" id="resume-warning" role="alert" hidden>Couldn’t check saved uploads. Check Photos and select any missing files again.</p>
           <div class="pickers" data-edit>
             <button id="camera" class="primary">Take photo</button><button id="choose">Choose photos</button>
@@ -87,7 +88,6 @@
             <button>All</button><button>Unprocessed</button><button>Processed</button><button>Skipped</button>
           </div>
           <ul id="images" class="grid"></ul>
-          <p id="undo" role="status" hidden></p>
         </section>
         <section data-panel="photo" id="photo-detail"></section>
         <section data-panel="uploads">
@@ -133,6 +133,14 @@
           </form>
           <button id="delete-batch" class="danger" data-owner-only>Delete batch</button
           ><button id="leave-batch" class="danger" hidden>Remove from my batches</button>
+          <div id="delete-confirm" hidden>
+            <p id="delete-summary"></p>
+            <input id="delete-name" aria-label="Batch name" autocomplete="off" />
+            <div class="detail-actions">
+              <button id="delete-cancel" type="button">Cancel</button
+              ><button id="delete-confirmed" type="button" class="danger" disabled>Delete batch</button>
+            </div>
+          </div>
         </section>
       </section>
     </main>
