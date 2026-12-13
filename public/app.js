@@ -49,7 +49,7 @@ const photoName = (img) => `Photo ${img.position}`;
 // Skipped counts as handled for agents, but for people it is a to-do, so the UI keeps it apart from Processed.
 const markText = (mark) => (mark.outcome === "skipped" ? "↷ Skipped" : "✓ Processed");
 const markState = (mark) => (!mark ? "Unprocessed" : mark.outcome === "skipped" ? "Skipped" : "Processed");
-const badgeClass = (mark) => (!mark ? "badge todo" : mark.outcome === "skipped" ? "badge skipped" : "badge");
+const markClass = (mark) => (!mark ? "mark todo" : mark.outcome === "skipped" ? "mark skipped" : "mark");
 // "5 processed, 1 skipped of 11", or "5 of 11 processed" when nothing is skipped.
 const progressText = (processed, skipped, total) =>
   skipped ? `${processed} processed, ${skipped} skipped of ${total}` : `${processed} of ${total} processed`;
@@ -244,7 +244,8 @@ function renderBatch({ batch, images: result, grants, members, shareRoles }, nav
   $("#batch-heading").hidden = subpage;
   $("#back").textContent = subpage ? `‹ ${batch.title}` : "‹ Batches";
   $("#back").href = subpage ? batchUrl() : "#";
-  $("#role").hidden = false;
+  // People on someone else's batch see what they can do; owners need no label.
+  $("#role").hidden = isOwner;
   $("#role").textContent = roleName[currentRole];
   $("#title").textContent = batch.title;
   $("#batch-summary").textContent = batch.notes;
@@ -332,8 +333,13 @@ function renderImages(grants) {
           "a",
           { href: batchUrl(`photo/${img.id}`) },
           thumbnail(img.id),
-          img.processed ? el("span", { className: badgeClass(img.processed), textContent: markText(img.processed) }) : null,
-          el("small", { textContent: photoName(img) }),
+          // Handled photos say so beside their name; unprocessed photos say nothing, so what is left stands out.
+          el(
+            "div",
+            { className: "caption" },
+            el("span", { textContent: photoName(img) }),
+            img.processed ? el("span", { className: markClass(img.processed), textContent: markText(img.processed) }) : null,
+          ),
           // The note's first line, so a note is noticed without opening the photo. It comes with the batch, so it costs no request.
           img.note ? el("small", { className: "tile-note", textContent: img.note, title: img.note }) : null,
         ),
@@ -357,12 +363,12 @@ function renderImages(grants) {
     el("p", { className: "meta", textContent: `${img.filename} · uploaded ${new Date(img.uploadedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` }),
     preview(img.id, "hero"),
   );
-  // One status line: the same badge as the grid, with who set it and when.
+  // One status line: the same status text as the grid, with who set it and when.
   const status = el(
     "p",
     { className: "status" },
     el("span", {
-      className: badgeClass(img.processed),
+      className: markClass(img.processed),
       textContent: img.processed ? markText(img.processed) : "Unprocessed",
     }),
   );

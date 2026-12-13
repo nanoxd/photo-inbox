@@ -40,19 +40,16 @@ nav,
 }
 header {
   min-height: 54px;
-  border-bottom: 1px solid var(--rule);
   margin-bottom: 23px;
 }
 h1 {
   font-size: 2rem;
-  letter-spacing: -0.045em;
   line-height: 1.15;
   margin: 0;
 }
 h2 {
   font-size: 1.15rem;
   margin: 24px 0 8px;
-  letter-spacing: -0.02em;
 }
 p {
   margin: 8px 0 14px;
@@ -168,7 +165,6 @@ nav {
   flex-wrap: wrap;
   gap: 0 12px;
   margin: 14px 0 16px;
-  border-bottom: 1px solid var(--rule);
 }
 nav a {
   color: var(--muted);
@@ -196,7 +192,6 @@ nav [aria-current="page"] {
 .list li,
 .queue li {
   padding: 12px 0;
-  border-bottom: 1px solid var(--rule);
 }
 .row {
   color: var(--ink);
@@ -221,7 +216,6 @@ nav [aria-current="page"] {
   background: var(--surface);
   flex: none;
 }
-.badge,
 .attention,
 .failed {
   font-size: 0.8rem;
@@ -230,17 +224,16 @@ nav [aria-current="page"] {
   padding: 2px 6px;
   display: inline-block;
 }
-.badge {
-  background: #163c30;
+/* A photo's status is text in the status color, beside its name in the grid. */
+.mark {
   color: #bcf1d7;
+  white-space: nowrap;
 }
-.badge.skipped {
-  background: #44351e;
+.mark.skipped {
   color: #ffdb9e;
 }
-.badge.todo {
-  background: var(--surface);
-  color: var(--ink);
+.mark.todo {
+  color: var(--muted);
 }
 .status {
   display: flex;
@@ -249,9 +242,8 @@ nav [aria-current="page"] {
   gap: 4px 10px;
   margin: 0 0 14px;
 }
-.status .badge {
-  font-size: 0.9rem;
-  padding: 4px 9px;
+.status .mark {
+  font-weight: 600;
 }
 .attention {
   color: #ffdb9e;
@@ -286,21 +278,18 @@ nav [aria-current="page"] {
 #filters {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 0 16px;
   margin: 8px 0 12px;
 }
 #filters button {
-  border: 1px solid #576171;
   background: transparent;
-  color: var(--ink);
-  border-radius: 24px;
+  color: var(--muted);
   font-weight: 500;
   font-size: 0.86rem;
-  padding: 7px 11px;
+  padding: 7px 0;
 }
 #filters [aria-pressed="true"] {
-  background: #ced6e1;
-  color: #192431;
+  color: var(--ink);
 }
 .grid {
   display: grid;
@@ -356,10 +345,13 @@ nav [aria-current="page"] {
   content: "✎ ";
   color: var(--muted);
 }
-.grid .badge {
-  position: absolute;
-  top: 6px;
-  left: 6px;
+.grid .caption {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 0.88rem;
+  color: var(--muted);
 }
 .hero {
   max-height: 60vh;
