@@ -1,6 +1,7 @@
 // Owner UI. Served only behind Cloudflare Access; every /api call is also checked by the Worker.
 import { autosaver } from "./autosave.js";
 import { normalizeContentType } from "./formats.js";
+import { confirmsName, deleteSummary } from "./confirm-name.js";
 import { clearUndoAfterTyping } from "./undo-history.js";
 import { watchUpload } from "./upload-timeout.js";
 
@@ -40,7 +41,11 @@ let images = [];
 let filter = "All";
 let page = "photos";
 let photoId = null;
-let undoId = null;
+/** The photo just moved to Trash, named on Photos. */
+let trashedId = null;
+/** The photo whose Move to Trash is asking in place, and whether Delete batch is. */
+let askTrash = null;
+let askDelete = false;
 let gridScrollY = 0;
 let gridReturnY = 0;
 // iPhone camera captures all arrive named image.jpg, so the app names photos by their place in
@@ -122,7 +127,7 @@ async function route() {
     images = [];
     currentRole = null;
     filter = "All";
-    undoId = null;
+    trashedId = null;
     $("#queue-summary").classList.remove("complete");
   }
   currentBatchId = id;
@@ -132,6 +137,9 @@ async function route() {
   const view = id ? "batch" : location.hash === "#/settings" ? "settings" : location.hash === "#/new" ? "new" : "batches";
   document.querySelectorAll(":popover-open").forEach((p) => p.hidePopover());
   $("#new-link").hidden = true;
+  askTrash = null;
+  askDelete = false;
+  $("#delete-name").value = "";
   $("#new-link-url").value = "";
   newLinkInstructions = "";
   if (id) {
@@ -260,6 +268,15 @@ function renderBatch({ batch, images: result, grants, members, shareRoles }, nav
   for (const node of document.querySelectorAll("[data-owner-only]")) node.hidden = !isOwner;
   for (const node of document.querySelectorAll("[data-edit]")) node.hidden = !canEdit;
   $("#leave-batch").hidden = isOwner;
+  // Deleting a batch asks in place and waits for its name, because it cannot be undone.
+  $("#delete-batch").hidden = !isOwner || askDelete;
+  $("#delete-confirm").hidden = !isOwner || !askDelete;
+  $("#delete-name").placeholder = batch.title;
+  $("#delete-summary").textContent = deleteSummary(
+    result.filter((img) => img.status === "uploaded").length,
+    (grants ?? []).filter((g) => !g.revokedAt).length,
+  );
+  $("#delete-confirmed").disabled = !confirmsName($("#delete-name").value, batch.title);
   $("#deletes-at").hidden = !batch.deletesAt;
   $("#deletes-at").textContent = batch.deletesAt ? `Scheduled for deletion ${shortDate(batch.deletesAt)}` : "";
   $("#clears-at").hidden = !batch.clearsAt;
@@ -311,13 +328,9 @@ function renderImages(grants) {
     ),
   );
   if (!trashed.length) $("#trash").append(el("li", { className: "meta", textContent: "Trash is empty." }));
-  const undo = trashed.find((img) => img.id === undoId);
-  $("#undo").hidden = !undo;
-  if (undo)
-    $("#undo").replaceChildren(
-      "Moved to Trash. ",
-      action("Undo", () => restoreImage(undo)),
-    );
+  const moved = trashed.find((img) => img.id === trashedId);
+  $("#trashed").hidden = !moved;
+  $("#trashed").textContent = moved ? `${photoName(moved)} is in Trash.` : "";
   const tally = (state) => uploaded.filter((img) => markState(img.processed) === state).length;
   $("#photo-count").textContent = progressText(tally("Processed"), tally("Skipped"), uploaded.length);
   for (const b of $("#filters").children) b.setAttribute("aria-pressed", String(b.textContent === filter));
@@ -412,8 +425,35 @@ function renderImages(grants) {
         img.processed ? null : action("Skip…", () => skipImage(img)),
         el("a", { href: `/api/images/${img.id}/original`, className: "button", textContent: "Download original" }),
       ),
-      el("div", { className: "detail-actions" }, action("Move to Trash", () => deleteImage(img), "danger")),
+      // Moving to Trash asks in place, under the button, instead of in a browser dialog.
+      askTrash === img.id
+        ? el(
+            "div",
+            { className: "confirm" },
+            el("p", { textContent: `${photoName(img)} goes to Trash. It is deleted for good after 14 days, or sooner once every other photo is marked processed.` }),
+            el(
+              "div",
+              { className: "detail-actions" },
+              action("Cancel", () => askToTrash(null)),
+              action("Move to Trash", () => trashImage(img), "danger"),
+            ),
+          )
+        : el("div", { className: "detail-actions" }, action("Move to Trash", () => askToTrash(img.id), "danger")),
     );
+}
+
+/** Redraws the photo with or without the in-place confirm, keeping focus on its red button. */
+function askToTrash(id) {
+  askTrash = id;
+  renderBatch(batchCache.get(currentBatchId));
+  [...document.querySelectorAll("#photo-detail .danger")].at(-1)?.focus();
+}
+
+async function trashImage(img) {
+  askTrash = null;
+  await api(`/images/${img.id}`, { method: "DELETE" });
+  trashedId = img.id;
+  await loadBatch();
 }
 
 function renderMembers(members, owner) {
@@ -485,16 +525,12 @@ async function skipImage(img) {
   await loadBatch();
 }
 
+/** Discards an incomplete upload, which skips Trash. */
 async function deleteImage(img) {
-  const message =
-    img.status === "pending"
-      ? `Discard the incomplete upload of ${img.filename}?`
-      : `Move ${photoName(img)} to the trash? You can restore it for 14 days, or until every remaining photo is marked processed (skipped photos don't count).`;
-  if (!confirm(message)) return;
+  if (!confirm(`Discard the incomplete upload of ${img.filename}?`)) return;
   await api(`/images/${img.id}`, { method: "DELETE" });
-  if (img.status === "uploaded") undoId = img.id;
   // Otherwise a copy kept in this browser would upload the discarded photo again on the next load.
-  else await forgetFile(img.clientId);
+  await forgetFile(img.clientId);
   await loadBatch();
 }
 
@@ -1079,12 +1115,26 @@ $("#leave-batch").addEventListener("click", async () => {
   location.hash = "";
 });
 
-$("#delete-batch").addEventListener("click", async () => {
+const batchTitle = () => batchCache.get(currentBatchId).batch.title;
+function askToDelete(ask) {
+  askDelete = ask;
+  $("#delete-name").value = "";
+  renderBatch(batchCache.get(currentBatchId));
+  (ask ? $("#delete-name") : $("#delete-batch")).focus();
+}
+$("#delete-batch").addEventListener("click", () => {
   if (queue.some((q) => q.batchId === currentBatchId && q.state !== "done" && q.state !== "failed")) {
     alert("Wait for uploads to finish first.");
     return;
   }
-  if (!confirm("Delete this batch, all its photos, and all its agent links? This cannot be undone.")) return;
+  askToDelete(true);
+});
+$("#delete-cancel").addEventListener("click", () => askToDelete(false));
+$("#delete-name").addEventListener("input", () => {
+  $("#delete-confirmed").disabled = !confirmsName($("#delete-name").value, batchTitle());
+});
+$("#delete-confirmed").addEventListener("click", async () => {
+  if (!confirmsName($("#delete-name").value, batchTitle())) return;
   await api(`/batches/${currentBatchId}`, { method: "DELETE" });
   location.hash = "";
 });

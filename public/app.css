@@ -149,6 +149,17 @@ button,
   background: var(--blue);
   color: #101b31;
 }
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+#delete-confirm,
+.confirm {
+  margin-top: 8px;
+}
+#delete-name {
+  margin: 0 0 12px;
+}
 :focus-visible {
   outline: 2px solid #aed1ff;
   outline-offset: 2px;
