@@ -26,6 +26,8 @@ body {
     -apple-system,
     sans-serif;
   overflow-wrap: anywhere;
+  /* Same-width digits, so counts, dates and percentages keep their width as they change. */
+  font-variant-numeric: tabular-nums;
 }
 header,
 .heading,
@@ -282,6 +284,23 @@ nav [aria-current="page"] {
 }
 #new-link button {
   margin: 8px 8px 0 0;
+}
+/* A button whose label changes for a moment holds both labels, showing one, so it keeps the wider width. */
+.swap {
+  display: inline-grid;
+  justify-items: center;
+}
+.swap > span {
+  grid-area: 1 / 1;
+}
+.swap:not(.copied) > span + span,
+.swap.copied > span:first-child {
+  visibility: hidden;
+}
+.queue .pct {
+  display: inline-block;
+  min-width: 4ch;
+  text-align: right;
 }
 .notice small {
   color: #e0c899;
