@@ -62,6 +62,12 @@ const roleName = { owner: "Owner", editor: "Can edit", viewer: "Can view" };
 const shortDate = (iso) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 // loading comes before src: Safari starts the download when src is assigned, so setting loading afterwards loads every photo at once.
 const preview = (id, className = "") => el("img", { loading: "lazy", src: `/api/images/${id}/preview`, alt: "", className });
+// The photo screen's photo, sized from the batch before it downloads so nothing under it moves when it arrives.
+const hero = (img) => {
+  const node = preview(img.id, "hero");
+  if (img.previewSize) node.style.aspectRatio = `${img.previewSize.width} / ${img.previewSize.height}`;
+  return node;
+};
 const action = (textContent, onclick, className = "") => el("button", { type: "button", textContent, onclick, className });
 const batchUrl = (panel = "photos") => `#/b/${currentBatchId}${panel === "photos" ? "" : `/${panel}`}`;
 // Grids and lists show the small thumbnail; only the photo screen loads the full preview.
@@ -374,7 +380,7 @@ function renderImages(grants) {
   detail.replaceChildren(
     el("h1", { textContent: photoName(img) }),
     el("p", { className: "meta", textContent: `${img.filename} · uploaded ${new Date(img.uploadedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` }),
-    preview(img.id, "hero"),
+    hero(img),
   );
   // One status line: the same status text as the grid, with who set it and when.
   const status = el(

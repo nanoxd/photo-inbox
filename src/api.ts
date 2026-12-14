@@ -77,6 +77,8 @@ export type ImageRow = {
   derivative_key: string | null;
   derivative_bytes: number | null;
   derivative_sha256: string | null;
+  derivative_width: number | null;
+  derivative_height: number | null;
   derivative_error: string | null;
   created_at: string;
   uploaded_at: string | null;
@@ -323,6 +325,8 @@ const publicImage = (row: ImageRow) => ({
   uploadFailed: row.status === "pending" && row.created_at <= staleBefore(nowIso()),
   derivative: row.derivative_key ? "ready" : row.derivative_error ? "failed" : "pending",
   derivativeError: row.derivative_error,
+  /** The preview JPEG's pixel size, so the photo screen can hold its space while it loads. Null until known. */
+  previewSize: row.derivative_width && row.derivative_height ? { width: row.derivative_width, height: row.derivative_height } : null,
   createdAt: row.created_at,
   uploadedAt: row.uploaded_at,
   processed: publicMark(row),
