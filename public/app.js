@@ -62,6 +62,18 @@ const progressText = (processed, skipped, total) =>
   skipped ? `${processed} processed, ${skipped} skipped of ${total}` : `${processed} of ${total} processed`;
 const roleName = { owner: "Owner", editor: "Can edit", viewer: "Can view" };
 const shortDate = (iso) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+/** The earliest of these ISO times, skipping null, or null when there are none. */
+const earliest = (...times) => times.filter(Boolean).sort()[0] ?? null;
+/** When a batch is deleted: its retention date or, while it is empty, its empty date, whichever comes first. */
+const batchDeletesAt = (b) => earliest(b.deletesAt, b.clearsAt);
+/**
+ * When a batch would be deleted if its last photo moved to Trash now: 14 days on, or sooner when the owner's
+ * retention period, which moving to Trash also restarts, is shorter. The period is deletesAt minus updatedAt.
+ */
+const emptiedDeletesAt = (b) => {
+  const after = (ms) => new Date(Date.now() + ms).toISOString();
+  return earliest(after(14 * 24 * 3600_000), b.deletesAt && after(Date.parse(b.deletesAt) - Date.parse(b.updatedAt)));
+};
 // loading comes before src: Safari starts the download when src is assigned, so setting loading afterwards loads every photo at once.
 const preview = (id, className = "") => el("img", { loading: "lazy", src: `/api/images/${id}/preview`, alt: "", className });
 // The photo screen's photo, sized from the batch before it downloads so nothing under it moves when it arrives.
@@ -208,8 +220,7 @@ async function loadBatches() {
               b.pendingCount || b.failedCount
                 ? el("span", { className: "attention", textContent: "Uploads need attention" })
                 : null,
-              b.deletesAt ? el("small", { textContent: `Scheduled for deletion ${shortDate(b.deletesAt)}` }) : null,
-              b.clearsAt ? el("small", { textContent: `Empty batch clears ${shortDate(b.clearsAt)}` }) : null,
+              batchDeletesAt(b) ? el("small", { textContent: `Deletes ${shortDate(batchDeletesAt(b))}` }) : null,
             ),
           ),
         ),
@@ -292,12 +303,8 @@ function renderBatch({ batch, images: result, grants, members, shareRoles }, nav
     (grants ?? []).filter((g) => !g.revokedAt).length,
   );
   $("#delete-confirmed").disabled = !confirmsName($("#delete-name").value, batch.title);
-  $("#deletes-at").hidden = !batch.deletesAt;
-  $("#deletes-at").textContent = batch.deletesAt ? `Scheduled for deletion ${shortDate(batch.deletesAt)}` : "";
-  $("#clears-at").hidden = !batch.clearsAt;
-  $("#clears-at").textContent = batch.clearsAt
-    ? `This batch is empty. It will be deleted on ${fmtDate(batch.clearsAt)} unless a photo is added before then.`
-    : "";
+  $("#deletes-at").hidden = !batchDeletesAt(batch);
+  $("#deletes-at").textContent = batchDeletesAt(batch) ? `Deletes ${shortDate(batchDeletesAt(batch))}` : "";
   $("#shared-by").hidden = isOwner;
   $("#shared-by").textContent = isOwner ? "" : `Shared with you by ${batch.ownerEmail}`;
   for (const field of ["title", "notes"]) {
@@ -325,6 +332,7 @@ function renderBatch({ batch, images: result, grants, members, shareRoles }, nav
 function renderImages(grants) {
   const uploaded = images.filter((i) => i.status === "uploaded" && !i.trashed);
   const trashed = images.filter((i) => i.trashed);
+  const { batch } = batchCache.get(currentBatchId);
   $("#trash-count").textContent = `(${trashed.length})`;
   $("#trash").replaceChildren(
     ...trashed.map((img) =>
@@ -336,7 +344,11 @@ function renderImages(grants) {
           "div",
           {},
           el("strong", { textContent: photoName(img) }),
-          el("small", { textContent: `Deletes by ${shortDate(img.trashed.expiresAt)}` }),
+          // Its own 14 days, unless the whole batch is deleted first. While the batch has photos,
+          // marking them all processed can empty Trash sooner, so the date is only a deadline.
+          el("small", {
+            textContent: `${batch.clearsAt ? "Deletes" : "Deletes by"} ${shortDate(earliest(img.trashed.expiresAt, batchDeletesAt(batch)))}`,
+          }),
         ),
         action("Restore", () => restoreImage(img)),
       ),
@@ -446,7 +458,12 @@ function renderImages(grants) {
         ? el(
             "div",
             { className: "confirm" },
-            el("p", { textContent: `${photoName(img)} goes to Trash. It is deleted for good after 14 days, or sooner once every other photo is marked processed.` }),
+            ...(images.filter((i) => !i.trashed).length === 1
+              ? [
+                  el("p", { textContent: `${photoName(img)} is the last photo. The batch is deleted with it.` }),
+                  el("p", { className: "meta", textContent: `Deletes ${shortDate(emptiedDeletesAt(batchCache.get(currentBatchId).batch))}` }),
+                ]
+              : [el("p", { textContent: `${photoName(img)} goes to Trash. It is deleted for good after 14 days, or sooner once every other photo is marked processed.` })]),
             el(
               "div",
               { className: "detail-actions" },

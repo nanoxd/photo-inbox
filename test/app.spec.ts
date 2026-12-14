@@ -1347,8 +1347,9 @@ describe("empty batches", () => {
   const created = (id: string, at: string) => env.DB.prepare("UPDATE batches SET created_at = ? WHERE id = ?").bind(at, id).run();
   const uploaded = (id: string, at: string) => env.DB.prepare("UPDATE images SET uploaded_at = ? WHERE id = ?").bind(at, id).run();
   const trash = (id: string) => call(`/api/images/${id}`, { method: "DELETE" }, EVE);
+  const trashedAt = (id: string, at: string) => env.DB.prepare("UPDATE images SET deleted_at = ? WHERE id = ?").bind(at, id).run();
 
-  it("shows when an empty batch is cleared: 14 days after its latest upload, or its creation", async () => {
+  it("shows when an empty batch is cleared: 14 days after its last photo moved to Trash, or its creation", async () => {
     const batchId = await newBatch("Empty", EVE);
     await call(`/api/batches/${batchId}/members`, { method: "POST", body: JSON.stringify({ email: BOB }) }, EVE);
     const fresh = await view(batchId);
@@ -1360,14 +1361,15 @@ describe("empty batches", () => {
     const a = (await uploadFile(batchId, plainJpeg(), "empty-a-1", "A.JPG", EVE)).image.id;
     const b = (await uploadFile(batchId, otherJpeg(), "empty-b-1", "B.JPG", BOB)).image.id;
     expect((await view(batchId)).clearsAt).toBeNull();
-    await uploaded(a, ago(3));
-    await uploaded(b, ago(5));
+    await uploaded(a, ago(30));
+    await uploaded(b, ago(20));
     await trash(a);
+    await trashedAt(a, ago(2));
     expect((await view(batchId)).clearsAt).toBeNull(); // B is still outside the trash.
     await trash(b);
-    // Counted from the latest upload (A, 3 days ago), not creation or the trashing.
-    const { uploaded_at } = (await env.DB.prepare("SELECT uploaded_at FROM images WHERE id = ?").bind(a).first<{ uploaded_at: string }>())!;
-    expect((await view(batchId)).clearsAt).toBe(new Date(Date.parse(uploaded_at) + 14 * DAY).toISOString());
+    // Counted from when the last photo (B) moved to Trash, not its upload, creation or A's trashing.
+    const { deleted_at } = (await env.DB.prepare("SELECT deleted_at FROM images WHERE id = ?").bind(b).first<{ deleted_at: string }>())!;
+    expect((await view(batchId)).clearsAt).toBe(new Date(Date.parse(deleted_at) + 14 * DAY).toISOString());
     // Photos can still be added to an emptied batch, which keeps it.
     await uploadFile(batchId, jpegWithLocation(), "empty-c-1", "C.JPG", BOB);
     expect((await view(batchId)).clearsAt).toBeNull();
@@ -1379,17 +1381,20 @@ describe("empty batches", () => {
     await created(never, ago(15));
     const grant = await newGrant(never, {}, EVE);
     await call(`/api/batches/${never}/members`, { method: "POST", body: JSON.stringify({ email: BOB }) }, EVE);
-    // Everything trashed, last upload 15 days ago.
+    // Everything moved to Trash 15 days ago.
     const trashed = await newBatch("All trashed", EVE);
+    await created(trashed, ago(16));
     const t = (await uploadFile(trashed, plainJpeg(), "empty-t-1", "T.JPG", EVE)).image.id;
     await trash(t);
-    await uploaded(t, ago(15));
-    // Created long ago, but the last upload was 13 days ago.
-    const recent = await newBatch("Recent upload", EVE);
+    await uploaded(t, ago(16));
+    await trashedAt(t, ago(15));
+    // Uploaded long ago, but its last photo moved to Trash 13 days ago.
+    const recent = await newBatch("Recently emptied", EVE);
     await created(recent, ago(40));
     const r = (await uploadFile(recent, otherJpeg(), "empty-r-1", "R.JPG", EVE)).image.id;
     await trash(r);
-    await uploaded(r, ago(13));
+    await uploaded(r, ago(40));
+    await trashedAt(r, ago(13));
     // Old, but still has a live photo or an incomplete upload.
     const live = await newBatch("Live", EVE);
     await created(live, ago(40));
@@ -1421,8 +1426,8 @@ describe("empty batches", () => {
     expect((await env.PHOTOS.list({ prefix: tKey })).objects).toHaveLength(0);
     for (const id of [recent, live, pending]) expect((await call(`/api/batches/${id}`, {}, EVE)).status).toBe(200);
 
-    // The boundary is exactly 14 days after the latest upload.
-    const at = (await env.DB.prepare("SELECT uploaded_at FROM images WHERE id = ?").bind(r).first<{ uploaded_at: string }>())!.uploaded_at;
+    // The boundary is exactly 14 days after the last photo moved to Trash.
+    const at = (await env.DB.prepare("SELECT deleted_at FROM images WHERE id = ?").bind(r).first<{ deleted_at: string }>())!.deleted_at;
     expect(await clearEmptyBatches(env, new Date(Date.parse(at) + 14 * DAY - 1).toISOString())).not.toContain(recent);
     expect(await clearEmptyBatches(env, new Date(Date.parse(at) + 14 * DAY).toISOString())).toContain(recent);
   });

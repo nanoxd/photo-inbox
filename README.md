@@ -60,7 +60,9 @@ Activity is any change to the batch or its photos by the owner, a shared person 
 
 ### Empty batches
 
-A batch with no photos outside the trash (an incomplete upload counts as a photo) is deleted 14 days after its latest upload, or after its creation if nothing was ever uploaded, the same way retention deletes it: with any trashed photos, stored files, shares and agent links. The same hourly job does it, regardless of the owner's retention setting. Empty batches show the date (`clearsAt` in the API, `null` while the batch has photos). Adding a photo before then keeps the batch.
+A batch with no photos outside the trash (an incomplete upload counts as a photo) is deleted 14 days after its last photo moved to the trash, or after its creation if it never had one, the same way retention deletes it: with any trashed photos, stored files, shares and agent links. The same hourly job does it, regardless of the owner's retention setting. The API gives the date as `clearsAt` (`null` while the batch has photos). Adding or restoring a photo before then keeps the batch, and moving the last photo to the trash again restarts the 14 days.
+
+The app shows one date on a batch, **Deletes** with whichever of the retention and empty dates comes first. Moving the last photo to the trash asks first and shows the date the batch will then be deleted. Each photo in the trash shows its own date, or the batch's date when that comes first: **Deletes by** while the batch still has photos, since marking them all processed empties the trash sooner, and **Deletes** once it is empty.
 
 ### Trash
 
