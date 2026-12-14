@@ -156,6 +156,13 @@ async function route() {
     await loadBatch(!cached);
     return;
   }
+  // Like a batch, Batches and Settings keep the current screen until their data can be drawn,
+  // so their lists and your email do not push the page down as they arrive.
+  if (view !== "new") {
+    const hash = location.hash;
+    await Promise.all([loadBatches(), view === "settings" ? me : null]);
+    if (location.hash !== hash) return;
+  }
   for (const section of document.querySelectorAll("main > section")) section.hidden = section.id !== `${view}-view`;
   $("#back").textContent = view === "batches" ? "Photo Inbox" : "‹ Batches";
   $("#back").classList.toggle("brand", view === "batches");
@@ -163,7 +170,6 @@ async function route() {
   $("#settings-link").hidden = view !== "batches";
   $("#role").hidden = true;
   window.scrollTo(0, 0);
-  if (view !== "new") await loadBatches();
 }
 
 let ownedBatches = [];
