@@ -424,7 +424,7 @@ function renderImages(grants) {
         ? el(
             "div",
             { className: "confirm" },
-            el("p", { textContent: `${photoName(img)} goes to Trash for 14 days.` }),
+            el("p", { textContent: `${photoName(img)} goes to Trash. It is deleted for good after 14 days, or sooner once every other photo is marked processed.` }),
             el(
               "div",
               { className: "detail-actions" },
