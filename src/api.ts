@@ -50,19 +50,22 @@ const plusDays = (iso: string, days: number) => new Date(Date.parse(iso) + days 
  */
 const DELETES_AT = `CASE WHEN s.retention_days IS NULL THEN NULL
   ELSE strftime('%Y-%m-%dT%H:%M:%fZ', b.updated_at, '+' || s.retention_days || ' days') END`;
-/** An empty batch is cleared this long after its latest upload, or its creation if it never had one. */
+/** An empty batch is cleared this long after it became empty: its last photo moved to Trash, or its creation if it never had one. */
 export const EMPTY_BATCH_DAYS = 14;
 /**
  * SQL for when an empty batch is cleared, or NULL while it has a photo outside
- * the trash (an incomplete upload counts). The latest upload is taken from the
- * remaining rows, trashed ones included. Photos only leave the trash for good
- * when the batch is processed (so it still has live photos) or 14 days after
- * they were trashed (so after their upload), so falling back to creation never
- * clears a batch before 14 days after its latest upload. Expects batches aliased b.
+ * the trash (an incomplete upload counts). Every remaining row is then in the
+ * trash, so it counts from the latest move to Trash, which gives a batch the
+ * full 14 days after its last photo goes, or from creation when no row is left
+ * (it never had a photo, or its only one was an incomplete upload, which is
+ * discarded instead of trashed). Photos only leave the trash for good when the
+ * batch is processed (so it still has live photos) or TRASH_DAYS after they
+ * were trashed, no later than the batch is cleared, so a purge never brings
+ * the date forward. Expects batches aliased b.
  */
 const CLEARS_AT = `CASE WHEN EXISTS (SELECT 1 FROM images i WHERE i.batch_id = b.id AND i.deleted_at IS NULL) THEN NULL
   ELSE strftime('%Y-%m-%dT%H:%M:%fZ',
-    COALESCE((SELECT MAX(i.uploaded_at) FROM images i WHERE i.batch_id = b.id), b.created_at), '+${EMPTY_BATCH_DAYS} days') END`;
+    COALESCE((SELECT MAX(i.deleted_at) FROM images i WHERE i.batch_id = b.id), b.created_at), '+${EMPTY_BATCH_DAYS} days') END`;
 export type ImageRow = {
   id: string;
   batch_id: string;
@@ -301,7 +304,7 @@ export async function deleteExpiredBatches(env: AppEnv, now = nowIso()) {
 
 /**
  * Deletes batches that have had no photos outside the trash for
- * EMPTY_BATCH_DAYS since their latest upload (or creation), the same way
+ * EMPTY_BATCH_DAYS since they became empty (or were created), the same way
  * retention does. Runs from the hourly cron trigger.
  */
 export async function clearEmptyBatches(env: AppEnv, now = nowIso()) {
