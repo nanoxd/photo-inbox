@@ -211,6 +211,14 @@ describe("thumbnails", () => {
     expect(await env.IMAGES.info(res.body!)).toMatchObject({ width: 640, height: 26 });
     const preview = await call(`/api/images/${wide}/preview`);
     expect(await env.IMAGES.info(preview.body!)).toMatchObject({ width: 800, height: 32 });
+    // The batch gives the preview's size, so the photo screen can hold its space while it downloads,
+    // and a preview made before sizes were recorded gets its size the next time it is served.
+    const previewSize = async () => (await json(await call(`/api/batches/${batchId}`))).body.images.find((i: any) => i.id === wide).previewSize;
+    expect(await previewSize()).toEqual({ width: 800, height: 32 });
+    await env.DB.prepare("UPDATE images SET derivative_width = NULL, derivative_height = NULL WHERE id = ?").bind(wide).run();
+    expect(await previewSize()).toBeNull();
+    await (await call(`/api/images/${wide}/preview`)).arrayBuffer();
+    expect(await previewSize()).toEqual({ width: 800, height: 32 });
     // A browser may keep the thumbnail for 7 days, and nothing else: not the full preview, the original, or a refusal.
     expect(res.headers.get("cache-control")).toBe("private, max-age=604800, immutable");
     expect(preview.headers.get("cache-control")).toBe("private, no-store");

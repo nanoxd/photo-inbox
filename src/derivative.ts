@@ -8,7 +8,15 @@ export const THUMBNAIL_MAX_EDGE = 640;
 /** The Images binding accepts at most 20 MB of input. */
 export const IMAGES_INPUT_LIMIT = 20 * 1024 * 1024;
 
-type ImageRow = { id: string; batch_id: string; bytes: number; original_key: string; derivative_key: string | null; derivative_sha256: string | null };
+type ImageRow = {
+  id: string;
+  batch_id: string;
+  bytes: number;
+  original_key: string;
+  derivative_key: string | null;
+  derivative_sha256: string | null;
+  derivative_width: number | null;
+};
 
 /**
  * Builds the shared JPEG derivative for an uploaded original (JPEG, PNG, HEIC,
@@ -24,6 +32,15 @@ export async function ensureDerivative(env: AppEnv, image: ImageRow, source?: Re
       if (sha256)
         await env.DB.prepare("UPDATE images SET derivative_sha256 = ? WHERE id = ? AND derivative_key = ? AND derivative_sha256 IS NULL")
           .bind(sha256, image.id, image.derivative_key)
+          .run();
+    }
+    // Likewise their pixel size, which the photo screen needs to reserve the photo's space.
+    if (image.derivative_width === null) {
+      const stored = await env.PHOTOS.get(image.derivative_key);
+      const size = stored && jpegSize(new Uint8Array(await stored.arrayBuffer()));
+      if (size)
+        await env.DB.prepare("UPDATE images SET derivative_width = ?, derivative_height = ? WHERE id = ? AND derivative_key = ?")
+          .bind(size.width, size.height, image.id, image.derivative_key)
           .run();
     }
     return { key: image.derivative_key };
@@ -50,8 +67,11 @@ export async function ensureDerivative(env: AppEnv, image: ImageRow, source?: Re
   const key = derivativeKey(image.batch_id, image.id);
   await env.PHOTOS.put(key, jpeg, { httpMetadata: { contentType: "image/jpeg" } });
   const sha256 = toHex(await crypto.subtle.digest("SHA-256", jpeg));
-  await env.DB.prepare("UPDATE images SET derivative_key = ?, derivative_bytes = ?, derivative_sha256 = ?, derivative_error = NULL, derivative_at = ? WHERE id = ?")
-    .bind(key, jpeg.byteLength, sha256, nowIso(), image.id)
+  const size = jpegSize(jpeg);
+  await env.DB.prepare(
+    "UPDATE images SET derivative_key = ?, derivative_bytes = ?, derivative_sha256 = ?, derivative_width = ?, derivative_height = ?, derivative_error = NULL, derivative_at = ? WHERE id = ?",
+  )
+    .bind(key, jpeg.byteLength, sha256, size?.width ?? null, size?.height ?? null, nowIso(), image.id)
     .run();
   return { key };
 }
@@ -87,6 +107,24 @@ export async function thumbnail(env: AppEnv, image: ImageRow): Promise<{ jpeg: R
 async function scaledJpeg(env: AppEnv, source: ReadableStream, maxEdge: number, quality: number): Promise<Uint8Array> {
   const result = await env.IMAGES.input(source).transform({ width: maxEdge, height: maxEdge, fit: "scale-down" }).output({ format: "image/jpeg", quality });
   return stripJpegMetadata(new Uint8Array(await new Response(result.image()).arrayBuffer()));
+}
+
+/** The pixel size in a JPEG's frame header (SOF0 to SOF15), or null if it has none. */
+export function jpegSize(input: Uint8Array): { width: number; height: number } | null {
+  let i = 2;
+  while (i + 8 < input.length && input[i] === 0xff) {
+    const marker = input[i + 1];
+    if (marker === 0xff) {
+      i++;
+      continue;
+    }
+    // SOFn, except DHT (C4), JPG (C8) and DAC (CC), which share the range.
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc)
+      return { height: (input[i + 5] << 8) | input[i + 6], width: (input[i + 7] << 8) | input[i + 8] };
+    if (marker === 0xda || marker === 0xd9) return null;
+    i += 2 + ((input[i + 2] << 8) | input[i + 3]);
+  }
+  return null;
 }
 
 /**

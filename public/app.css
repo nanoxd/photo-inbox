@@ -365,6 +365,7 @@ nav [aria-current="page"] {
   color: var(--muted);
 }
 .hero {
+  height: auto;
   max-height: 60vh;
   object-fit: contain;
   margin: 18px 0;
