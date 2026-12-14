@@ -983,7 +983,7 @@ function renderQueue(settled) {
           el(
             "span",
             { className: `state-${q.state}`, title: q.error ?? "" },
-            q.state === "hashing" || q.state === "uploading" ? `${status} ${pct}%` : status,
+            ...(q.state === "hashing" || q.state === "uploading" ? [`${status} `, el("span", { className: "pct", textContent: `${pct}%` })] : [status]),
           ),
           q.unsupported
             ? el("small", { className: "upload-error", textContent: "Export the original as JPEG, then choose the JPEG in Photos." })
@@ -1112,15 +1112,19 @@ $("#new-grant").addEventListener("submit", async (e) => {
   $("#new-link").scrollIntoView({ block: "nearest" });
 });
 let newLinkInstructions = "";
+/** Shows a copy button's Copied label for a moment. Both labels stay in the button, so its width does not change. */
+function showCopied(button) {
+  button.classList.add("copied");
+  clearTimeout(button.copiedTimer);
+  button.copiedTimer = setTimeout(() => button.classList.remove("copied"), 1500);
+}
 $("#copy-instructions").addEventListener("click", async () => {
   await navigator.clipboard.writeText(newLinkInstructions);
-  $("#copy-instructions").textContent = "Copied";
-  setTimeout(() => ($("#copy-instructions").textContent = "Copy agent instructions"), 1500);
+  showCopied($("#copy-instructions"));
 });
 $("#copy-link").addEventListener("click", async () => {
   await navigator.clipboard.writeText($("#new-link-url").value);
-  $("#copy-link").textContent = "Copied";
-  setTimeout(() => ($("#copy-link").textContent = "Copy"), 1500);
+  showCopied($("#copy-link"));
 });
 
 $("#new-member").addEventListener("submit", async (e) => {
