@@ -382,22 +382,18 @@ function renderImages(grants) {
     el("p", { className: "meta", textContent: `${img.filename} · uploaded ${new Date(img.uploadedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` }),
     hero(img),
   );
-  // One status line: the same status text as the grid, with who set it and when.
-  const status = el(
-    "p",
-    { className: "status" },
-    el("span", {
-      className: markClass(img.processed),
-      textContent: img.processed ? markText(img.processed) : "Unprocessed",
-    }),
+  // One status line, the same status text as the grid. Who set it, when and why come last on the
+  // screen, so marking a photo never moves the note or the buttons under the thumb.
+  detail.append(
+    el(
+      "p",
+      { className: "status" },
+      el("span", {
+        className: markClass(img.processed),
+        textContent: img.processed ? markText(img.processed) : "Unprocessed",
+      }),
+    ),
   );
-  detail.append(status);
-  if (img.processed) {
-    const by = img.processed.by;
-    const marker = by.startsWith("agent:") ? grants?.find((g) => g.id === by.slice(6))?.label || by : by;
-    status.append(el("small", { textContent: `by ${marker} · ${fmtDate(img.processed.at)}` }));
-    if (img.processed.reason) detail.append(el("p", { textContent: `Reason: ${img.processed.reason}` }));
-  }
   if (currentRole === "viewer") {
     if (img.note) detail.append(el("small", { textContent: "Note" }), el("p", { className: "note-text", textContent: img.note }));
   } else {
@@ -429,6 +425,11 @@ function renderImages(grants) {
         { className: "detail-actions" },
         action(img.processed ? "Unmark processed" : "Mark processed", () => toggleProcessed(img), img.processed ? "" : "primary"),
         img.processed ? null : action("Skip…", () => skipImage(img)),
+      ),
+      // Its own row, so Skip… appearing or going does not slide it sideways.
+      el(
+        "div",
+        { className: "detail-actions" },
         el("a", { href: `/api/images/${img.id}/original`, className: "button", textContent: "Download original" }),
       ),
       // Moving to Trash asks in place, under the button, instead of in a browser dialog.
@@ -444,8 +445,20 @@ function renderImages(grants) {
               action("Move to Trash", () => trashImage(img), "danger"),
             ),
           )
-        : el("div", { className: "detail-actions" }, action("Move to Trash", () => askToTrash(img.id), "danger")),
+        : el("div", { className: "detail-actions apart" }, action("Move to Trash", () => askToTrash(img.id), "danger")),
     );
+  if (img.processed) {
+    const by = img.processed.by;
+    const marker = by.startsWith("agent:") ? grants?.find((g) => g.id === by.slice(6))?.label || by : by;
+    detail.append(
+      el(
+        "div",
+        { className: "mark-detail" },
+        el("small", { textContent: `${markText(img.processed).slice(2)} by ${marker} · ${fmtDate(img.processed.at)}` }),
+        img.processed.reason ? el("p", { textContent: `Reason: ${img.processed.reason}` }) : null,
+      ),
+    );
+  }
 }
 
 /** Redraws the photo with or without the in-place confirm, keeping focus on its red button. */
