@@ -5,6 +5,7 @@ import { confirmsName, deleteSummary } from "./confirm-name.js";
 import { clearUndoAfterTyping } from "./undo-history.js";
 import { watchUpload } from "./upload-timeout.js";
 import { uploadRows } from "./upload-rows.js";
+import { heroFor } from "./hero.js";
 
 const $ = (sel) => document.querySelector(sel);
 const CONCURRENCY = 3;
@@ -65,7 +66,7 @@ const shortDate = (iso) => new Date(iso).toLocaleDateString(undefined, { month: 
 const preview = (id, className = "") => el("img", { loading: "lazy", src: `/api/images/${id}/preview`, alt: "", className });
 // The photo screen's photo, sized from the batch before it downloads so nothing under it moves when it arrives.
 const hero = (img) => {
-  const node = preview(img.id, "hero");
+  const node = heroFor($("#photo-detail .hero"), img.id, () => preview(img.id, "hero"));
   if (img.previewSize) node.style.aspectRatio = `${img.previewSize.width} / ${img.previewSize.height}`;
   return node;
 };
