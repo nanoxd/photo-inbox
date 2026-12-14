@@ -269,8 +269,9 @@ function renderBatch({ batch, images: result, grants, members, shareRoles }, nav
   $("#role").textContent = roleName[currentRole];
   $("#title").textContent = batch.title;
   $("#batch-summary").textContent = batch.notes;
-  // Details already shows the full notes; other tabs get a short preview, only when there are notes.
-  $("#batch-summary").hidden = !batch.notes.trim() || page === "details";
+  // A short preview, only when there are notes. Details keeps it too, though the full notes are below,
+  // so opening Details does not move the tabs under the thumb.
+  $("#batch-summary").hidden = !batch.notes.trim();
   for (const node of document.querySelectorAll("[data-panel]")) node.hidden = node.dataset.panel !== page;
   for (const node of document.querySelectorAll("[data-page]")) {
     node.href = batchUrl(node.dataset.page);
