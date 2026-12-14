@@ -4,6 +4,7 @@ import { normalizeContentType } from "./formats.js";
 import { confirmsName, deleteSummary } from "./confirm-name.js";
 import { clearUndoAfterTyping } from "./undo-history.js";
 import { watchUpload } from "./upload-timeout.js";
+import { uploadRows } from "./upload-rows.js";
 
 const $ = (sel) => document.querySelector(sel);
 const CONCURRENCY = 3;
@@ -776,9 +777,11 @@ async function upload(item) {
       await api(`/images/${image.id}/complete`, { method: "POST", body: copy });
     }
     item.loaded = item.file.size;
-    item.state = "done";
     release(item);
-    if (item.batchId === currentBatchId) loadBatch(false, target && !duplicate ? image.id : undefined).catch(() => {});
+    // The file counts as unfinished until the grid has drawn it, so the Uploads notice above the grid
+    // goes in the same frame as the photo arrives, instead of the grid jumping up and then back down.
+    if (item.batchId === currentBatchId) await loadBatch(false, target && !duplicate ? image.id : undefined).catch(() => {});
+    item.state = "done";
   } catch (err) {
     item.xhr = undefined;
     if (err instanceof PhotoReadError) {
@@ -960,44 +963,41 @@ function renderQueue(settled) {
       ? `${done} upload${done > 1 ? "s" : ""} finished.`
       : stuck.length
         ? `${stuck.length} upload${stuck.length > 1 ? "s" : ""} did not finish. ${done} of ${visible.length} uploaded.`
-        : `Uploading ${done} of ${visible.length} finished. Keep this page open.`;
+        : `Uploading ${done} of ${visible.length} finished.`;
   if (retryable.length)
     summary.append(" ", action("Retry all", () => retryable.forEach(retry)));
   if (unsaved) summary.append(el("p", { className: "notice", textContent: warning }));
 
   $("#queue").replaceChildren(
-    ...visible
-      .filter((q) => q.state !== "done")
-      .concat(visible.filter((q) => q.state === "done").slice(-3))
-      .map((q) => {
-        const pct = q.file.size ? Math.round((q.loaded / q.file.size) * 100) : 0;
-        const noBackup = q.backup === "failed" && q.state !== "done";
-        let status = q.state === "done" && q.duplicate ? "Already in batch" : LABELS[q.state];
-        if (q.unsupported) status = "Unsupported format";
-        if (q.state === "failed" && q.previewError) status = q.previewError;
-        return el(
-          "li",
-          {},
-          q.readError ? el("small", { className: "read-error", textContent: q.readError }) : null,
-          el("span", { textContent: `${q.name ?? q.file.name} · ${fmtBytes(q.file.size)}${noBackup ? " · No backup" : ""}` }),
-          el(
-            "span",
-            { className: `state-${q.state}`, title: q.error ?? "" },
-            ...(q.state === "hashing" || q.state === "uploading" ? [`${status} `, el("span", { className: "pct", textContent: `${pct}%` })] : [status]),
-          ),
-          q.unsupported
-            ? el("small", { className: "upload-error", textContent: "Export the original as JPEG, then choose the JPEG in Photos." })
-            : el("progress", { max: 100, value: q.state === "done" ? 100 : pct }),
-          q.error && q.state !== "done" ? el("small", { className: "upload-error", textContent: q.error }) : null,
-          needsAttention(q) || noBackup ? el(
-            "div",
-            { className: "upload-actions" },
-            needsAttention(q) && !q.unsupported ? action("Retry", () => retry(q)) : null,
-            q.unsupported || noBackup ? action("Save a copy", () => saveCopy(q.file)) : null,
-            needsAttention(q) ? action("Discard", () => discard(q), "danger") : null,
-          ) : null,
-        );
-      }),
+    ...uploadRows(visible).map((q) => {
+      const pct = q.file.size ? Math.round((q.loaded / q.file.size) * 100) : 0;
+      const noBackup = q.backup === "failed" && q.state !== "done";
+      let status = q.state === "done" && q.duplicate ? "Already in batch" : LABELS[q.state];
+      if (q.unsupported) status = "Unsupported format";
+      if (q.state === "failed" && q.previewError) status = q.previewError;
+      return el(
+        "li",
+        {},
+        q.readError ? el("small", { className: "read-error", textContent: q.readError }) : null,
+        el("span", { textContent: `${q.name ?? q.file.name} · ${fmtBytes(q.file.size)}${noBackup ? " · No backup" : ""}` }),
+        el(
+          "span",
+          { className: `state-${q.state}`, title: q.error ?? "" },
+          ...(q.state === "hashing" || q.state === "uploading" ? [`${status} `, el("span", { className: "pct", textContent: `${pct}%` })] : [status]),
+        ),
+        q.unsupported
+          ? el("small", { className: "upload-error", textContent: "Export the original as JPEG, then choose the JPEG in Photos." })
+          : el("progress", { max: 100, value: q.state === "done" ? 100 : pct }),
+        q.error && q.state !== "done" ? el("small", { className: "upload-error", textContent: q.error }) : null,
+        needsAttention(q) || noBackup ? el(
+          "div",
+          { className: "upload-actions" },
+          needsAttention(q) && !q.unsupported ? action("Retry", () => retry(q)) : null,
+          q.unsupported || noBackup ? action("Save a copy", () => saveCopy(q.file)) : null,
+          needsAttention(q) ? action("Discard", () => discard(q), "danger") : null,
+        ) : null,
+      );
+    }),
   );
 }
 
