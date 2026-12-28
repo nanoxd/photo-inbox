@@ -43,14 +43,15 @@ export function autosaver(save, { delay = 800, onChange = () => {} } = {}) {
         f.state = "error";
         f.error = error;
       },
-    );
-    await f.inflight;
-    f.inflight = null;
-    const again = f.again;
-    f.again = null;
-    // Text typed while this save was in flight: save it now rather than wait for its timer.
-    if (again && f.draft !== undefined) return run(key, again);
-    onChange(key);
+    ).then(() => {
+      f.inflight = null;
+      const again = f.again;
+      f.again = null;
+      // Every caller waiting on this save must also wait for a newer flushed draft.
+      if (again && f.draft !== undefined) return run(key, again);
+      onChange(key);
+    });
+    return f.inflight;
   }
 
   return {

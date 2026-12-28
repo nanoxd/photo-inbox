@@ -8,7 +8,7 @@ The app does no AI interpretation and has no spreadsheet integration. Agents do 
 
 | Piece | Cloudflare product | Notes |
 | --- | --- | --- |
-| Web UI + API | Workers (TypeScript, Hono) + static assets | No build step. The Worker runs before every asset (`run_worker_first`). |
+| Web UI + API | Workers (TypeScript, Hono) + static assets | `npm ci` copies PDF.js into `public/pdfjs/`. The Worker runs before every asset (`run_worker_first`). |
 | Originals, agent JPEGs and thumbnails | R2 (private bucket) | No public access and no r2.dev URL. Browsers upload with presigned PUT URLs. |
 | Batches, images, links | D1 | Schema in `migrations/`. |
 | Sign-in | Cloudflare Access | Identifies the user. The Worker also checks the Access JWT on every UI and API request. |
@@ -48,6 +48,10 @@ Each photo has an optional processed mark (`processed: { at, by, outcome, reason
 
 ### Photo notes
 
+For a multi-page receipt, use **Add page to Photo N** on the grid, or open an earlier unprocessed photo and choose **Add page**. The grid fits the whole image in each tile. The new photo gets an editable first line such as `Page 2 of Photo 7`. Keep that line and put extra context below it so the next page still points to Photo 7. The grid and agent manifest count individual photos. Ask an agent to enter the receipt once across all its pages.
+
+On a computer, owners and editors can open **Review receipts** from Photos after uploading. It groups pages by those first lines and starts at the first unfinished receipt. Use ↑ and ↓ to browse, or select a receipt from the dropdown in a narrow window. After entering a receipt in the other system, optionally type its reference in **Entered as**. **Done & next** (Enter) appends the reference to the first photo’s note, marks the remaining pages processed, and advances. **Skip** (S) asks for a reason instead. Earlier marks stay intact. To change one, open the individual photo and unmark it.
+
 Each photo has an optional note (`note`, `""` when none, up to 1000 characters) for context that helps whoever processes it, such as "the left one is the gift". The batch notes stay for context about the whole batch. Owners and editors write it on the photo's screen (`PATCH /api/images/:id` with `{"note": "…"}`; an empty string clears it); viewers and agent links read it. Photo notes, and the batch name and notes on **Details**, save on their own shortly after typing stops, when the field loses focus, and when the page is left or hidden; there is no Save button. Each field says *Saving…*, *Saved*, or *Not saved* with a **Retry** button, and unsaved text survives a redraw. `PATCH /api/batches/:id` changes only the fields it is sent, so a name save and a notes save cannot undo each other. Typing can be undone only while its field is focused: once focus leaves the text fields, the app clears the page's undo history, so shaking an iPhone later (to take a photo, say) no longer offers *Undo Typing*. The note is never required, so taking a batch of photos quickly is not slowed down. Agents get it as `note` on each photo in both manifest forms, and the agent instructions tell them to follow it.
 
 ### Automatic deletion (retention)
@@ -69,6 +73,14 @@ The app shows one date on a batch, **Deletes** with whichever of the retention a
 Deleting an uploaded photo moves it to the batch’s **Trash**. It disappears from viewers’ previews and agent manifests and cannot be marked. Owners and editors can **Restore** it (`POST /api/images/:id/restore`). Selecting the same photo again also restores it.
 
 The trash empties itself: as soon as at least one photo remains and every remaining photo is uploaded and marked processed as done (a skipped photo keeps the trash), the trashed photos and their stored files (original and JPEG) are permanently deleted. Otherwise each trashed photo is permanently deleted, with its stored files, 14 days after it was trashed, even if the batch is not processed; the hourly scheduled job does this, so it can happen up to an hour later. Each trashed photo shows when it will be deleted, and restoring it stops the clock. An incomplete upload counts as unprocessed for 24 hours; after that it shows as **failed** and no longer keeps the trash, the same as a discarded upload (the hourly job purges trash that only a stale upload was holding). Its tile stays, so the photo can be selected again to finish it, or discarded. A batch whose photos are all in the trash keeps them. Clearing a mark afterwards does not bring purged photos back. Incomplete uploads are discarded immediately instead of going to the trash. Deleting the whole batch (owner only) still removes everything at once.
+
+### Scanner files and PDFs
+
+On **Photos**, use **Choose files** or drop images, PDFs or a folder onto the batch. Folder drops include supported files in subfolders, skipping dotfiles and unrelated formats. Single-page PDFs upload immediately.
+
+For a multi-page PDF, keep **One receipt** (the default) or choose **One per page**. Tap a thumbnail to enlarge it. **Split here** starts a receipt at that page; **Join previous** keeps a continuation with the preceding receipt. For example, if only pages 2 and 3 belong together in a four-page scan, choose **One per page**, **Join previous** on page 3, then **Import 3 receipts**. The browser saves confirmed splits with the upload for retries. Re-importing the same PDF preserves existing page notes. **Review receipts** counts receipts; Photos and agents still see individual pages.
+
+PDF.js renders pages locally, one at a time, as JPEGs with a 2048 px long edge. Only those images are uploaded; **Download original** retrieves the page JPEG, so keep the source PDF. The 100 MiB limit applies to each input file. Unlock protected PDFs before importing. Wait for all uploads before handing off: agents see individual pages as they finish. Re-selecting the same PDF in the same batch reuses its pages, including after an interruption. Discarding an unfinished import leaves completed pages in Photos.
 
 ### Upload flow
 

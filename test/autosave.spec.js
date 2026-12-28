@@ -57,12 +57,15 @@ describe("autosave", () => {
     // Never two saves of one field at the same time.
     expect(calls.length).toBe(1);
     expect(notes.draft("a")).toBe("gift left");
+    let finished = false;
+    const flushed = notes.flush("a").then(() => { finished = true; });
     calls[0].resolve();
     await settle();
     expect(calls.map((c) => c.value)).toEqual(["gift", "gift left"]);
     expect(notes.status("a").state).toBe("saving");
+    expect(finished).toBe(false);
     calls[1].resolve();
-    await settle();
+    await flushed;
     expect(notes.status("a").state).toBe("saved");
     expect(notes.draft("a")).toBeUndefined();
   });

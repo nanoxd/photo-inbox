@@ -6,6 +6,8 @@ import { clearUndoAfterTyping } from "./undo-history.js";
 import { watchUpload } from "./upload-timeout.js";
 import { uploadRows } from "./upload-rows.js";
 import { heroFor } from "./hero.js";
+import { pageNote, receiptsFor } from "./receipts.js";
+import { droppedFiles, isPdf, pdfLayout, pdfPages, renderPage } from "./import.js";
 
 const $ = (sel) => document.querySelector(sel);
 const CONCURRENCY = 3;
@@ -138,13 +140,14 @@ function showSaveState(key, report = false) {
 }
 
 async function route() {
-  const match = location.hash.match(/^#\/b\/(bat_[0-9a-f]+)(?:\/(access|trash|details|uploads|photo\/(img_[0-9a-f]+)))?$/);
+  const match = location.hash.match(/^#\/b\/(bat_[0-9a-f]+)(?:\/(access|trash|details|uploads|review|photo\/(img_[0-9a-f]+)))?$/);
   const id = match?.[1] ?? null;
   const from = currentBatchId === id ? page : null;
   // Coming back from a photo returns the grid to where it was; every other page starts at the top.
   if (from === "photos" && match?.[3]) gridScrollY = window.scrollY;
   if (currentBatchId !== id) {
     images = [];
+    reviewId = null;
     currentRole = null;
     filter = "All";
     trashedId = null;
@@ -269,7 +272,7 @@ function renderBatch({ batch, images: result, grants, members, shareRoles }, nav
   rolePicker.disabled = !shareRoles?.includes("viewer");
   if (rolePicker.disabled) rolePicker.value = "editor";
   $("#viewer-help").hidden = rolePicker.disabled;
-  if ((page === "access" && !isOwner) || (["uploads", "trash"].includes(page) && !canEdit)) {
+  if ((page === "access" && !isOwner) || (["uploads", "trash", "review"].includes(page) && !canEdit)) {
     location.replace(batchUrl());
     return;
   }
@@ -329,8 +332,35 @@ function renderBatch({ batch, images: result, grants, members, shareRoles }, nav
   if (navigating) window.scrollTo(0, gridReturnY);
 }
 
+// Keep the first photo as the anchor even when the newest photo is itself a continuation.
+function pageTarget(img, uploaded) {
+  if (!img || img.processed) return;
+  const match = pageNote.exec(img.note);
+  return match ? uploaded.find((photo) => photo.position === Number(match[2])) : img;
+}
+
+function addPage(target) {
+  const input = $("#page-input");
+  const batchId = currentBatchId;
+  input.onchange = () => {
+    if (batchId === currentBatchId && input.files.length) {
+      addFiles([...input.files], target.id);
+      if (page === "photo") location.hash = batchUrl();
+    }
+    input.value = "";
+  };
+  input.click();
+}
+
 function renderImages(grants) {
   const uploaded = images.filter((i) => i.status === "uploaded" && !i.trashed);
+  $("#review-link").hidden = currentRole === "viewer" || !uploaded.length;
+  if (page === "review") {
+    if (!uploaded.length) return location.replace(batchUrl());
+    receipts = receiptsFor(uploaded);
+    renderReview();
+    return;
+  }
   const trashed = images.filter((i) => i.trashed);
   const { batch } = batchCache.get(currentBatchId);
   $("#trash-count").textContent = `(${trashed.length})`;
@@ -364,6 +394,13 @@ function renderImages(grants) {
   // Newest first, so a photo just taken appears right under the capture buttons instead of
   // below every older photo. Agents still get the batch in upload order from the manifest.
   const shown = uploaded.filter((img) => filter === "All" || markState(img.processed) === filter).reverse();
+  const latest = pageTarget(shown[0], uploaded);
+  const add = $("#add-page");
+  add.hidden = currentRole === "viewer" || !latest || !!latest.processed;
+  if (!add.hidden) {
+    add.textContent = `Add page to ${photoName(latest)}`;
+    add.onclick = () => addPage(latest);
+  }
   $("#images").replaceChildren(
     ...shown.map((img) =>
       el(
@@ -381,7 +418,11 @@ function renderImages(grants) {
             img.processed ? el("span", { className: markClass(img.processed), textContent: markText(img.processed) }) : null,
           ),
           // The note's first line, so a note is noticed without opening the photo. It comes with the batch, so it costs no request.
-          img.note ? el("small", { className: "tile-note", textContent: img.note, title: img.note }) : null,
+          img.note ? el("small", {
+            className: pageNote.test(img.note) ? "page-note" : "tile-note",
+            textContent: img.note.split("\n", 1)[0],
+            title: img.note,
+          }) : null,
         ),
       ),
     ),
@@ -439,6 +480,7 @@ function renderImages(grants) {
     }
   }
   // Every action is a button: the next step is primary, the rest secondary, and the destructive one stands apart.
+  const target = pageTarget(img, uploaded);
   if (currentRole !== "viewer")
     detail.append(
       el(
@@ -451,6 +493,7 @@ function renderImages(grants) {
       el(
         "div",
         { className: "detail-actions" },
+        target && !target.processed ? action("Add page", () => addPage(target)) : null,
         el("a", { href: `/api/images/${img.id}/original`, className: "button", textContent: "Download original" }),
       ),
       // Moving to Trash asks in place, under the button, instead of in a browser dialog.
@@ -486,6 +529,145 @@ function renderImages(grants) {
     );
   }
 }
+
+// Desktop review keeps the selection by id across uploads, not by a shifting list index.
+let receipts = [];
+let reviewId = null;
+let reviewPage = 0;
+let marking = false;
+const references = new Map();
+
+function revealReceipt() {
+  const list = $("#receipts");
+  const active = list.querySelector('[aria-current="true"]');
+  if (!active || !list.clientHeight) return;
+  const bottom = active.offsetTop + active.offsetHeight;
+  if (active.offsetTop < list.scrollTop) list.scrollTop = active.offsetTop;
+  else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+}
+new ResizeObserver(revealReceipt).observe($("#receipts"));
+
+function renderReview(selected = receipts.find((r) => r.first.id === reviewId) ?? receipts.find((r) => r.state === "left") ?? receipts[0]) {
+  const { first, pages, state } = selected;
+  const changed = reviewId !== first.id;
+  if (changed || !pages[reviewPage]) reviewPage = 0;
+  reviewId = first.id;
+  const img = pages[reviewPage];
+  const count = (s) => receipts.filter((r) => r.state === s).length;
+  $("#review-count").textContent = `${count("done")} done, ${count("skipped")} skipped, ${count("left")} left`;
+  const list = $("#receipts");
+  const picker = $("#receipt-picker");
+  const scroll = list.scrollTop;
+  list.replaceChildren();
+  picker.replaceChildren();
+  receipts.forEach((r, index) => {
+    const label = `Receipt ${index + 1}`;
+    const row = action(label, () => renderReview(r));
+    row.setAttribute("aria-current", String(r === selected));
+    if (r.state !== "left") row.append(el("span", { className: `mark ${r.state}`, textContent: r.state === "done" ? "✓ Done" : "↷ Skipped" }));
+    const file = r.pages.length > 1 ? `${r.pages.length} pages · ${r.first.filename}` : r.first.filename;
+    row.append(el("small", { textContent: file, title: file }));
+    list.append(row);
+    picker.append(new Option(`${label} · ${file}`, index, false, r === selected));
+  });
+  list.scrollTop = scroll;
+  revealReceipt();
+  picker.onchange = () => renderReview(receipts[picker.selectedIndex]);
+  $("#receipt-title").textContent = `Receipt ${receipts.indexOf(selected) + 1}`;
+  $("#review-photo").href = batchUrl(`photo/${img.id}`);
+  $("#review-photo").textContent = `Open ${photoName(img)}`;
+  const scan = heroFor($("#review-preview img"), img.id, () => preview(img.id));
+  scan.alt = img.filename;
+  $("#review-preview").replaceChildren(scan);
+  $("#pages").replaceChildren(...(pages.length === 1 ? [] : pages.map((p, i) => {
+    const button = action(`Page ${i ? pageNote.exec(p.note)[1] : 1}`, () => {
+      reviewPage = i;
+      renderReview(selected);
+    });
+    button.setAttribute("aria-pressed", String(i === reviewPage));
+    return button;
+  })));
+  $("#page-context").textContent = reviewPage ? img.note.replace(pageNote, "") : "";
+  const key = `photo:${currentBatchId}:${first.id}`;
+  const note = $("#review-note");
+  if (changed || document.activeElement !== note) note.value = autosave.draft(key) ?? first.note;
+  note.oninput = () => autosave.edit(key, note.value, first.note);
+  note.onblur = () => autosave.flush(key);
+  $("#review-save").dataset.autosave = key;
+  showSaveState(key);
+  const ref = $("#entry-ref");
+  ref.value = references.get(first.id) ?? "";
+  ref.oninput = () => references.set(first.id, ref.value);
+  ref.parentElement.hidden = $("#done-next").hidden = $("#skip-next").hidden = state !== "left";
+  const skipped = pages.find((p) => p.processed?.outcome === "skipped");
+  const handled = pages.filter((p) => p.processed).length;
+  $("#review-status").textContent = [
+    state === "left" && handled ? `${handled} of ${pages.length} pages already handled.` : "",
+    skipped ? `Skipped: ${skipped.processed.reason}` : state === "done" ? "Processed" : "",
+  ].filter(Boolean).join(" ");
+}
+
+async function finishReceipt(skip) {
+  const selected = receipts.find((r) => r.first.id === reviewId);
+  if (marking || !selected || selected.state !== "left") return;
+  const reason = skip && prompt("Why skip this receipt?")?.trim();
+  if (skip && !reason) return;
+  const { first, pages } = selected;
+  const key = `photo:${currentBatchId}:${first.id}`;
+  const note = $("#review-note");
+  const ref = $("#entry-ref").value.trim();
+  const status = $("#review-status");
+  if (!skip && ref) {
+    const line = `Entered as: ${ref}`;
+    const value = note.value.trim();
+    const combined = value.split("\n").includes(line) ? value : [value, line].filter(Boolean).join("\n");
+    if (combined.length > note.maxLength) {
+      status.textContent = "Shorten the note or reference before marking done.";
+      return;
+    }
+    note.value = combined;
+    autosave.edit(key, combined, first.note);
+  }
+  marking = true;
+  $("#review").inert = true;
+  try {
+    await autosave.flush(key);
+    if (autosave.draft(key) !== undefined) return;
+    for (const p of pages) {
+      if (p.processed) continue;
+      await api(`/images/${p.id}/processed`, { method: "PUT", body: skip ? JSON.stringify({ outcome: "skipped", reason }) : undefined });
+    }
+    references.delete(first.id);
+    if (page !== "review" || reviewId !== first.id) return;
+    await loadBatch();
+    if (page !== "review" || reviewId !== first.id) return;
+    const index = receipts.findIndex((r) => r.first.id === first.id);
+    const next = [...receipts.slice(index + 1), ...receipts.slice(0, index)].find((r) => r.state === "left");
+    if (next) renderReview(next);
+  } catch (err) {
+    if (page === "review") status.textContent = `Couldn’t confirm progress: ${err.message}. Reload to check before retrying.`;
+  } finally {
+    marking = false;
+    $("#review").inert = false;
+  }
+}
+
+$("#done-next").onclick = () => finishReceipt(false);
+$("#skip-next").onclick = () => finishReceipt(true);
+document.addEventListener("keydown", (event) => {
+  if ($("#split").open) return;
+  if (page !== "review" || marking || $("#review").hidden || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+  if (event.target.matches("textarea, select, input") && !(event.target.id === "entry-ref" && event.key === "Enter")) return;
+  const index = receipts.findIndex((r) => r.first.id === reviewId);
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    const next = receipts[index + (event.key === "ArrowDown" ? 1 : -1)];
+    if (next) renderReview(next);
+  } else if ((event.key === "Enter" && !event.target.matches("button, a")) || event.key.toLowerCase() === "s") {
+    event.preventDefault();
+    if (!event.repeat) finishReceipt(event.key !== "Enter");
+  }
+});
 
 /** Redraws the photo with or without the in-place confirm, keeping focus on its red button. */
 function askToTrash(id) {
@@ -573,7 +755,7 @@ async function skipImage(img) {
 /** Discards an incomplete upload, which skips Trash. */
 async function deleteImage(img) {
   if (!confirm(`Discard the incomplete upload of ${img.filename}?`)) return;
-  await api(`/images/${img.id}`, { method: "DELETE" });
+  await api(`/images/${img.id}?pendingOnly=1`, { method: "DELETE" });
   // Otherwise a copy kept in this browser would upload the discarded photo again on the next load.
   await forgetFile(img.clientId);
   await loadBatch();
@@ -632,10 +814,10 @@ async function uploadStore(mode, request) {
   });
 }
 async function keepFile(item, rejected = false) {
-  const { file, batchId, clientId } = item;
+  const { file, batchId, clientId, pageOf, pdf, starts } = item;
   try {
     const { email: user } = await me;
-    await uploadStore("readwrite", (s) => s.put({ clientId, batchId, user, file, rejected, addedAt: Date.now() }));
+    await uploadStore("readwrite", (s) => s.put({ clientId, batchId, user, file, pageOf, pdf, starts, rejected, addedAt: Date.now() }));
     item.backup = "saved";
   } catch {
     item.backup = "failed";
@@ -656,9 +838,10 @@ function claimUpload(clientId) {
   });
 }
 
-function enqueue(file, batchId, clientId, claim, rejected = false) {
-  const item = { file, batchId, clientId, claim, state: "queued", loaded: 0, attempts: 0 };
-  if (rejected || !normalizeContentType(file.type, file.name)) {
+function enqueue(file, batchId, clientId, claim, rejected = false, pageOf) {
+  const pdf = isPdf(file) && !pageOf;
+  const item = { file, batchId, clientId, claim, pageOf, pdf, state: "queued", loaded: 0, attempts: 0 };
+  if (!pdf && (rejected || !normalizeContentType(file.type, file.name))) {
     item.state = "failed";
     item.unsupported = true;
   }
@@ -699,7 +882,7 @@ async function previewCopy(file) {
   }
 }
 
-function addFiles(files) {
+function addFiles(files, pageOf) {
   if (!currentBatchId) return;
   const count = files.filter(needsPreview).length;
   const warning = `${count} ${count === 1 ? "photo is" : "photos are"} over 20 MiB. Upload the originals plus smaller JPEGs for previews and agents? Cancel skips only the large photos.`;
@@ -708,7 +891,7 @@ function addFiles(files) {
   }
   for (const file of files) {
     const clientId = crypto.randomUUID().replaceAll("-", "");
-    const item = enqueue(file, currentBatchId, clientId, claimUpload(clientId));
+    const item = enqueue(file, currentBatchId, clientId, claimUpload(clientId), false, pageOf);
     keepFile(item);
   }
   renderQueue();
@@ -723,7 +906,15 @@ async function resumeUploads(user) {
   });
   for (const entry of kept.filter((k) => k.user === user).sort((a, b) => a.addedAt - b.addedAt)) {
     const claim = claimUpload(entry.clientId);
-    if (await claim) enqueue(entry.file, entry.batchId, entry.clientId, claim, entry.rejected).backup = "saved";
+    if (!await claim) continue;
+    const item = enqueue(entry.file, entry.batchId, entry.clientId, claim, entry.rejected, entry.pageOf);
+    item.backup = "saved";
+    item.starts = entry.starts;
+    // Older versions kept rejected PDFs for recovery, not for automatic upload.
+    if (item.pdf && !entry.pdf) {
+      item.state = "failed";
+      item.error = "Previously unsupported PDF. Retry to import its pages.";
+    }
   }
   renderQueue();
   pump();
@@ -732,12 +923,13 @@ async function resumeUploads(user) {
 function pump() {
   while (active < CONCURRENCY) {
     // Only one large bitmap at a time on memory-constrained phones.
-    const item = queue.find((q) => q.state === "queued" && (!largeActive || !needsPreview(q.file)));
+    const item = queue.find((q) => q.state === "queued" && (!largeActive || (!q.pdf && !needsPreview(q.file))));
     if (!item) break;
-    if (needsPreview(item.file)) largeActive = true;
+    const large = item.pdf || needsPreview(item.file);
+    if (large) largeActive = true;
     active++;
     upload(item).finally(() => {
-      if (needsPreview(item.file)) largeActive = false;
+      if (large) largeActive = false;
       active--;
       renderQueue(item);
       pump();
@@ -746,6 +938,127 @@ function pump() {
 }
 
 import { preparePhoto, PhotoReadError } from "./prepare.js";
+
+async function chooseStarts(item, pdf) {
+  if (item.starts) return item.starts;
+  const paused = "Open this batch and retry to choose how to split the PDF.";
+  if (item.batchId !== currentBatchId) throw new PhotoReadError(paused);
+  const dialog = $("#split");
+  const list = $("#split-list");
+  const numbers = Array.from({ length: pdf.numPages }, (_, i) => i + 1);
+  // Existing page notes belong to the reviewer. A re-import must not regroup them.
+  const known = new Map(images.map((img) => [img.clientId, img]));
+  const fixed = new Map([[1, true]]);
+  for (const n of numbers.slice(1)) {
+    const img = known.get(`pdf_${item.sha256}_${n}`);
+    if (img) fixed.set(n, !pageNote.test(img.note));
+  }
+  let starts = new Set(numbers.filter((n) => fixed.get(n)));
+  if (fixed.size === numbers.length) return starts;
+  let undo;
+  let offset = 0;
+  let zoom;
+  function update() {
+    $("#split-one").setAttribute("aria-pressed", String(starts.size === 1));
+    $("#split-each").setAttribute("aria-pressed", String(starts.size === numbers.length));
+    $("#split-undo").disabled = !undo;
+    $("#split-import").textContent = `Import ${starts.size} receipt${starts.size === 1 ? "" : "s"}`;
+    const layout = pdfLayout(numbers.length, starts);
+    for (const [i, row] of Array.from(list.children).entries()) {
+      const { number: n, receipt, part } = layout[offset + i];
+      row.classList.toggle("joined", part > 1);
+      row.children[1].replaceChildren(el("small", { textContent: `Page ${n}` }), `Receipt ${receipt}`);
+      if (part > 1) row.children[1].append(el("small", { textContent: `Part ${part}` }));
+      if (row.children[2]) row.children[2].textContent = fixed.has(n) ? "In batch" : part > 1 ? "Split here" : "Join previous";
+    }
+  }
+  function draw() {
+    $("#split-name").textContent = zoom ? `${item.file.name} · Page ${zoom}` : item.file.name;
+    $("#split-options").hidden = $("#split-actions").hidden = !!zoom;
+    $("#split-back").hidden = !zoom;
+    $("#split-pager").hidden = !!zoom || numbers.length <= 4;
+    $("#split-prev").disabled = !offset;
+    $("#split-next").disabled = offset + 4 >= numbers.length;
+    $("#split-range").textContent = `${offset + 1}–${Math.min(offset + 4, numbers.length)} of ${numbers.length}`;
+    list.replaceChildren();
+    for (const n of zoom ? [zoom] : numbers.slice(offset, offset + 4)) {
+      const canvas = el("canvas");
+      const scan = action("", () => {
+        zoom = zoom ? null : n;
+        draw();
+        (zoom ? $("#split-back") : list.querySelectorAll(".scan")[n - offset - 1]).focus();
+      }, "scan");
+      scan.setAttribute("aria-label", zoom ? "Back to pages" : `Enlarge page ${n}`);
+      scan.append(canvas);
+      const toggle = action("", () => {
+        undo = new Set(starts);
+        if (starts.has(n)) starts.delete(n);
+        else starts.add(n);
+        update();
+      }, "link");
+      toggle.disabled = fixed.has(n);
+      list.append(zoom ? scan : el("div", {}, scan, el("div"), n > 1 ? toggle : null));
+      renderPage(pdf, n, canvas, zoom ? 1600 : 220).catch(() => {
+        if (canvas.isConnected) dialog.close("error");
+      });
+    }
+    if (!zoom) update();
+  }
+  dialog.onclick = (event) => {
+    switch (event.target.id) {
+      case "split-one":
+      case "split-each":
+        undo = starts;
+        starts = new Set(numbers.filter((n) => fixed.get(n) ?? (event.target.id === "split-each")));
+        update();
+        break;
+      case "split-undo": starts = undo; undo = null; update(); break;
+      case "split-prev": offset -= 4; draw(); break;
+      case "split-next": offset += 4; draw(); break;
+      case "split-back": list.querySelector(".scan").click(); break;
+      case "split-import": dialog.close("import"); break;
+      case "split-cancel": dialog.close("cancel"); break;
+    }
+  };
+  dialog.returnValue = "cancel";
+  draw();
+  dialog.showModal();
+  await new Promise((resolve) => dialog.addEventListener("close", resolve, { once: true }));
+  list.replaceChildren();
+  dialog.onclick = null;
+  if (dialog.returnValue === "pause") throw new PhotoReadError(paused);
+  if (dialog.returnValue === "error") throw new PhotoReadError("Can’t preview this PDF. Export it again or choose page images.");
+  if (dialog.returnValue !== "import") return null;
+  item.starts = starts;
+  await keepFile(item);
+  return starts;
+}
+
+async function sendPhoto(item, file, clientId, pageOf, sha256, copy) {
+  item.state = "uploading";
+  item.loaded = 0;
+  item.uploadBytes = file.size;
+  item.uploadId = clientId;
+  renderQueue();
+  const { image, upload: target, duplicate } = await api(`/batches/${item.batchId}/uploads`, {
+    method: "POST",
+    body: JSON.stringify({ clientId, pageOf, filename: file.name, contentType: file.type, bytes: file.size, sha256 }),
+  });
+  item.imageId = target ? image.id : undefined;
+  if (!item.pdf) {
+    item.name = photoName(image);
+    item.duplicate = duplicate;
+  } else if (target) item.duplicate = false;
+  if (target || (copy && image.derivative !== "ready")) {
+    if (target) await put(item, target, file);
+    item.state = "verifying";
+    renderQueue();
+    await api(`/images/${image.id}/complete`, { method: "POST", body: copy });
+  }
+  item.imageId = undefined;
+  if (target && !duplicate) item.landedId = image.id;
+  return image.id;
+}
 
 async function upload(item) {
   item.attempts++;
@@ -762,43 +1075,42 @@ async function upload(item) {
       renderQueue();
     });
 
-    let copy;
-    if (needsPreview(item.file)) {
-      item.state = "resizing";
+    if (item.pdf) {
+      item.state = "rendering";
+      item.loaded = 0;
+      item.duplicate = true;
       renderQueue();
-      copy = await previewCopy(item.file);
-    }
-    item.state = "uploading";
-    item.loaded = 0;
-    renderQueue();
-    const {
-      image,
-      upload: target,
-      duplicate,
-    } = await api(`/batches/${item.batchId}/uploads`, {
-      method: "POST",
-      body: JSON.stringify({
-        clientId: item.clientId,
-        filename: item.file.name,
-        contentType: item.file.type,
-        bytes: item.file.size,
-        sha256: item.sha256,
-      }),
-    });
-    item.imageId = target ? image.id : undefined;
-    item.name = photoName(image);
-    item.duplicate = duplicate;
-    if (target || (copy && image.derivative !== "ready")) {
-      if (target) await put(item, target);
-      item.state = "verifying";
-      renderQueue();
-      await api(`/images/${image.id}/complete`, { method: "POST", body: copy });
+      const pages = pdfPages(item.file, item.sha256, (pdf) => chooseStarts(item, pdf), (number, total) => {
+        item.name = `${item.file.name} · Page ${number} of ${total}`;
+        item.state = "rendering";
+        item.loaded = 0;
+        renderQueue();
+      });
+      let first;
+      for await (const { image, clientId, startsReceipt } of pages) {
+        if (startsReceipt) first = undefined;
+        const id = await sendPhoto(item, image, clientId, first, await preparePhoto(image, () => {}));
+        first ??= id;
+      }
+      if (!first) {
+        queue.splice(queue.indexOf(item), 1);
+        await release(item);
+        return;
+      }
+    } else {
+      let copy;
+      if (needsPreview(item.file)) {
+        item.state = "resizing";
+        renderQueue();
+        copy = await previewCopy(item.file);
+      }
+      await sendPhoto(item, item.file, item.clientId, item.pageOf, item.sha256, copy);
     }
     item.loaded = item.file.size;
     release(item);
     // The file counts as unfinished until the grid has drawn it, so the Uploads notice above the grid
     // goes in the same frame as the photo arrives, instead of the grid jumping up and then back down.
-    if (item.batchId === currentBatchId) await loadBatch(false, target && !duplicate ? image.id : undefined).catch(() => {});
+    if (item.batchId === currentBatchId) await loadBatch(false, item.landedId).catch(() => {});
     item.state = "done";
   } catch (err) {
     item.xhr = undefined;
@@ -817,6 +1129,7 @@ async function upload(item) {
     const permanent =
       err.status && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 409 && err.status !== 429;
     if (item.state === "resizing") item.previewError = err.message;
+    else if (err.message === "page_target_unavailable") item.error = "First photo unavailable. Restore it and retry, or save a copy of this page.";
     else item.error = err.message;
     // The batch or the upload is gone, or this user may no longer add to it: nothing left to resume.
     if (err.status === 403 || err.status === 404) {
@@ -837,7 +1150,7 @@ async function upload(item) {
   }
 }
 
-function put(item, target) {
+function put(item, target, file) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     item.xhr = xhr;
@@ -861,7 +1174,7 @@ function put(item, target) {
     xhr.onabort = () => reject(new Error("No upload progress for a minute. Check your connection and retry."));
     xhr.ontimeout = () => reject(new Error("Upload timed out"));
     watchUpload(xhr);
-    xhr.send(item.file);
+    xhr.send(file);
   });
 }
 
@@ -881,11 +1194,12 @@ function saveCopy(file) {
 
 /** Gives up on a stuck upload: removes its incomplete photo and the copy kept in this browser. */
 async function discard(item) {
-  if (!confirm(`Discard ${item.name ?? item.file.name} and its browser copy? Make sure you have the original saved elsewhere.`)) return;
-  const pending = images.find((img) => img.status === "pending" && img.clientId === item.clientId);
+  const warning = item.pdf ? "Pages already uploaded stay in Photos." : "Make sure you have the original saved elsewhere.";
+  if (!confirm(`Discard ${item.name ?? item.file.name} and its browser copy? ${warning}`)) return;
+  const pending = images.find((img) => img.status === "pending" && img.clientId === (item.uploadId ?? item.clientId));
   const imageId = item.imageId ?? pending?.id;
   if (imageId) {
-    await api(`/images/${imageId}`, { method: "DELETE" }).catch((err) => {
+    await api(`/images/${imageId}?pendingOnly=1`, { method: "DELETE" }).catch((err) => {
       if (err.status !== 404) throw err;
     });
   }
@@ -900,6 +1214,7 @@ const LABELS = {
   queued: "Waiting",
   waiting: "Waiting",
   hashing: "Preparing",
+  rendering: "Reading PDF",
   resizing: "Making preview",
   uploading: "Uploading",
   verifying: "Verifying",
@@ -942,7 +1257,7 @@ function renderQueue(settled) {
   const done = visible.length - unfinished.length;
   // A resumed upload is known by its clientId before the server has answered with the image id.
   const pending = images.filter(
-    (img) => img.status === "pending" && !visible.some((q) => q.imageId === img.id || q.clientId === img.clientId),
+    (img) => img.status === "pending" && !visible.some((q) => q.imageId === img.id || (q.uploadId ?? q.clientId) === img.clientId),
   );
   const attention = stuck.length + pending.length;
   if (page === "access") renderReadiness(unfinished.length + pending.length);
@@ -988,7 +1303,8 @@ function renderQueue(settled) {
 
   $("#queue").replaceChildren(
     ...uploadRows(visible).map((q) => {
-      const pct = q.file.size ? Math.round((q.loaded / q.file.size) * 100) : 0;
+      const size = q.uploadBytes ?? q.file.size;
+      const pct = size ? Math.round((q.loaded / size) * 100) : 0;
       const noBackup = q.backup === "failed" && q.state !== "done";
       let status = q.state === "done" && q.duplicate ? "Already in batch" : LABELS[q.state];
       if (q.unsupported) status = "Unsupported format";
@@ -1011,7 +1327,7 @@ function renderQueue(settled) {
           "div",
           { className: "upload-actions" },
           needsAttention(q) && !q.unsupported ? action("Retry", () => retry(q)) : null,
-          q.unsupported || noBackup ? action("Save a copy", () => saveCopy(q.file)) : null,
+          q.unsupported || noBackup || ((q.pdf || q.pageOf) && needsAttention(q)) ? action("Save a copy", () => saveCopy(q.file)) : null,
           needsAttention(q) ? action("Discard", () => discard(q), "danger") : null,
         ) : null,
       );
@@ -1047,6 +1363,30 @@ window.addEventListener("beforeunload", (e) => {
 
 $("#camera").onclick = () => $("#camera-input").click();
 $("#choose").onclick = () => $("#file-input").click();
+const canDrop = () => page === "photos" && (currentRole === "owner" || currentRole === "editor");
+function showDropTarget(event) {
+  if (!event.dataTransfer.types.includes("Files")) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = canDrop() ? "copy" : "none";
+  $("#drop-target").hidden = !canDrop();
+}
+document.addEventListener("dragenter", showDropTarget);
+document.addEventListener("dragover", showDropTarget);
+document.addEventListener("dragleave", (event) => {
+  if (!event.relatedTarget) $("#drop-target").hidden = true;
+});
+document.addEventListener("drop", async (event) => {
+  $("#drop-target").hidden = true;
+  if (!event.dataTransfer.types.includes("Files")) return;
+  event.preventDefault();
+  if (!canDrop()) return;
+  const batchId = currentBatchId;
+  const files = await droppedFiles(event.dataTransfer).catch(() => null);
+  if (batchId !== currentBatchId || !canDrop()) return;
+  if (!files) return alert("Couldn’t read the folder. Choose the files instead.");
+  if (!files.length) return alert("No supported photos or PDFs found.");
+  addFiles(files);
+});
 $("#filters").onclick = (event) => {
   if (event.target.tagName !== "BUTTON") return;
   filter = event.target.textContent;
@@ -1191,6 +1531,7 @@ $("#delete-confirmed").addEventListener("click", async () => {
 clearUndoAfterTyping();
 
 window.addEventListener("hashchange", () => {
+  if ($("#split").open) $("#split").close("pause");
   // Every route shows another screen; a field left focused on the hidden one would keep the keyboard and its typing undoable.
   if (document.activeElement?.matches("input, textarea")) document.activeElement.blur();
   autosave.flushAll();

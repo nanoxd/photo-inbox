@@ -5,6 +5,7 @@ node_modules/
 .env*
 wrangler.deploy.jsonc
 coverage/
+public/pdfjs/
 # Never commit photos or real manifests
 *.jpg
 *.jpeg

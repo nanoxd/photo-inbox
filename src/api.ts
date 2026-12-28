@@ -522,7 +522,7 @@ api.post("/batches/:id/uploads", async (c) => {
   if (!access) return notFound(c);
   if (access.role === "viewer") return readOnly(c);
   const batch = access.batch;
-  const body = await c.req.json<{ clientId?: string; filename?: string; contentType?: string; bytes?: number; sha256?: string }>();
+  const body = await c.req.json<{ clientId?: string; filename?: string; contentType?: string; bytes?: number; sha256?: string; pageOf?: string }>();
   const clientId = text(body.clientId, 100);
   const filename = text(body.filename, 255) || "photo";
   const sha256 = typeof body.sha256 === "string" ? body.sha256.toLowerCase() : "";
@@ -542,12 +542,26 @@ api.post("/batches/:id/uploads", async (c) => {
   if (!image) {
     const id = newId("img");
     const now = nowIso();
+    let parent = null;
+    if (body.pageOf !== undefined) {
+      parent = await c.env.DB.prepare(
+        "SELECT position FROM images WHERE batch_id = ? AND id = ? AND status = 'uploaded' AND deleted_at IS NULL",
+      ).bind(batch.id, text(body.pageOf, 100)).first<{ position: number }>();
+      if (!parent) return c.json({ error: "page_target_unavailable" }, 400);
+    }
     try {
+      // Allocate the page number at insert time, including unfinished uploads, so two
+      // captures can register together. Retries and duplicates keep their original note.
       await c.env.DB.prepare(
-        `INSERT INTO images (id, batch_id, client_id, position, filename, content_type, bytes, sha256, status, original_key, created_at)
-         VALUES (?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM images WHERE batch_id = ?), ?, ?, ?, ?, 'pending', ?, ?)`,
+        `INSERT INTO images (id, batch_id, client_id, position, filename, content_type, bytes, sha256, status, original_key, created_at, note)
+         VALUES (?, ?2, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM images WHERE batch_id = ?2), ?, ?, ?, ?, 'pending', ?, ?,
+           CASE WHEN ?10 IS NULL THEN '' ELSE (
+             SELECT printf('Page %d of Photo %d', COALESCE(MAX(CAST(substr(note, 6) AS INTEGER)), 1) + 1, ?10)
+             FROM images WHERE batch_id = ?2 AND instr(note || char(10),
+               printf('Page %d of Photo %d', CAST(substr(note, 6) AS INTEGER), ?10) || char(10)) = 1
+           ) END)`,
       )
-        .bind(id, batch.id, clientId, batch.id, filename, contentType, bytes, sha256, originalKey(batch.id, id), now)
+        .bind(id, batch.id, clientId, filename, contentType, bytes, sha256, originalKey(batch.id, id), now, parent?.position ?? null)
         .run();
       await touchBatch(c.env, batch.id);
     } catch (err) {
@@ -621,13 +635,16 @@ api.delete("/images/:id", async (c) => {
   if (access.role === "viewer") return readOnly(c);
   const { image } = access;
   if (image.status === "pending") {
-    await c.env.DB.prepare("DELETE FROM images WHERE id = ?").bind(image.id).run();
+    const removed = await c.env.DB.prepare("DELETE FROM images WHERE id = ? AND status = 'pending'").bind(image.id).run();
+    if (!removed.meta.changes) return c.json({ deleted: null });
     await c.env.PHOTOS.delete([image.original_key, ...(image.derivative_key ? [image.derivative_key] : [])]);
     await touchBatch(c.env, image.batch_id);
     // The incomplete upload may have been all that kept the batch from being done.
     await purgeTrashIfProcessed(c.env, image.batch_id);
     return c.json({ deleted: image.id });
   }
+  // Discarding a failed import must not trash a page whose completion response was lost.
+  if (c.req.query("pendingOnly") === "1") return c.json({ deleted: null });
   if (!image.deleted_at) {
     await c.env.DB.prepare("UPDATE images SET deleted_at = ?, deleted_by = ? WHERE id = ? AND deleted_at IS NULL")
       .bind(nowIso(), c.get("user"), image.id)

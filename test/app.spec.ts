@@ -700,9 +700,11 @@ describe("per-user isolation and sharing", () => {
     // Bob uploads a new photo through the full register → PUT → verify flow.
     const bobs = await uploadFile(alice.batchId, otherJpeg(), "bob-up-1", "IMG_BOB.JPG", BOB);
     expect(bobs.image.position).toBe(3);
+    // A stale queue can still offer Discard after a page finished. It must stay live.
+    expect((await call(`/api/images/${bobs.image.id}?pendingOnly=1`, { method: "DELETE" }, BOB)).status).toBe(200);
     // Bob moves Alice's photo to the trash and discards her incomplete upload, which is removed outright.
     expect((await call(`/api/images/${alice.imageId}`, { method: "DELETE" }, BOB)).status).toBe(200);
-    expect((await call(`/api/images/${alice.pendingId}`, { method: "DELETE" }, BOB)).status).toBe(200);
+    expect((await call(`/api/images/${alice.pendingId}?pendingOnly=1`, { method: "DELETE" }, BOB)).status).toBe(200);
     expect(await env.DB.prepare("SELECT id FROM images WHERE id = ?").bind(alice.pendingId).first()).toBeNull();
 
     // Alice and the existing agent link see Bob's changes.
@@ -923,6 +925,23 @@ describe("photo note", () => {
   const VIC = "vic@fdp.io";
   const setNote = (imageId: string, body: unknown, user?: string) =>
     call(`/api/images/${imageId}`, { method: "PATCH", body: JSON.stringify(body) }, user);
+
+  it("numbers pending pages under their first photo without relabeling duplicates", async () => {
+    const batch = await newBatch();
+    const first = (await uploadFile(batch, plainJpeg())).image;
+    const register = async (clientId: string, bytes: Uint8Array, pageOf = first.id) =>
+      json(await call(`/api/batches/${batch}/uploads`, {
+        method: "POST",
+        body: JSON.stringify({ clientId, pageOf, filename: "page.jpg", bytes: bytes.length, sha256: await sha256(bytes) }),
+      }));
+    const foreign = (await uploadFile(await newBatch(), plainJpeg())).image;
+    expect((await register("page-two", otherJpeg(), foreign.id)).status).toBe(400);
+    const second = (await register("page-two", otherJpeg())).body.image;
+    expect(second.note).toBe("Page 2 of Photo 1");
+    expect((await setNote(second.id, { note: "Page 2 of Photo 1\nItemized" })).status).toBe(200);
+    expect((await register("duplicate", otherJpeg())).body.image.note).toBe("Page 2 of Photo 1\nItemized");
+    expect((await register("page-three", wideJpeg())).body.image.note).toBe("Page 3 of Photo 1");
+  });
 
   it("is written by owners and editors and read by viewers and agents", async () => {
     const batchId = await newBatch("Notes", ALICE);
