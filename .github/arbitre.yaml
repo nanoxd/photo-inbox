@@ -1,0 +1,4 @@
+# Config for arbitre (https://github.com/jdx/arbitre), which lints the workflows.
+# `correctness` finds mistakes that break a run. The `default` profile adds
+# security and policy rules.
+profile: correctness
